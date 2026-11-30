@@ -169,3 +169,27 @@ Read from the papers' method sections and code through three searches; details a
   L1 or after L1 has nearly converged; no use in 3DGS or NeRF training was found. HDR-VDP-3 is MATLAB only. The JOV
   paper of Cheeseman et al. cited above could not be re-opened on 2026-11-28; the abstract of Cheeseman's thesis
   (Giessen 2024) states the same result.
+
+## Do physically based Gaussian methods reproduce sharp highlights? (2026-11-28)
+
+Collected from result tables and limitation sections through a search; the numbers were read through summaries of
+the papers' HTML versions and need a check against the original tables before they are quoted.
+
+- Relightable 3D Gaussians (R3DG) evaluates a GGX BRDF per Gaussian (Fresnel fixed at 0.04, 64 incident directions, a
+  16 x 32 environment map, softplus) and blends the shaded colours. Its own paper has no glossy benchmark. Later
+  papers measure it 4-6 dB below 3DGS-DR on Shiny Blender and Glossy Synthetic and below plain 3DGS (RTR-GS, GS-ROR,
+  GUS-IR, Ref-Gaussian), with normal errors of 9-20 degrees against 2.4-3.6 for 3DGS-DR. GS-ROR: "R3DG, GS-IR,
+  TensoIR, and MII fail to model specular highlights"; blending per-Gaussian BRDF values widens the lobe.
+- What the ablations credit: deferred (per-pixel) shading (3DGS-DR: 27.6 -> 33.7 dB on the mirror ball; the largest
+  drop in Ref-Gaussian and Ref-GS when removed), normal quality (normal propagation, 2DGS surfels: 4.5 -> 2.2 degrees),
+  and the environment representation (resolution and mip levels: 30.0 -> 34.0 in Ref-GS). A full BRDF alone: about
+  0.5 dB (Ref-Gaussian), and no paper shows that it helps without deferred shading and good normals.
+- Peak brightness: 3DGS-DR's environment is a sigmoid, limited to 0-1, composited without a display curve. ReCap,
+  Ref-GS and R3DG keep the environment unbounded and apply clip and gamma after shading. No Gaussian paper was found
+  that measures whether highlight peaks come out too dim; all report PSNR, SSIM and LPIPS of whole images.
+- Dynamic scenes: no method shows sharp highlights quantitatively. SpectroMotion reports about 20 dB inside the
+  specular objects' masks. Yunus et al. (monocular fixed camera, rigid object, deferred GGX) evaluate albedo and
+  relighting only; their single-axis turntable is their worst case, because normals and the split of albedo and light
+  are weakly constrained by one axis of rotation. Hirai et al. use SH of degree 9 for the reflection, about 20
+  degrees of angular resolution.
+- None of these has a measure of highlight sharpness, position, peak luminance or motion.

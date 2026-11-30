@@ -72,7 +72,7 @@ def main():
     M = REC2020_TO_SRGB.double().numpy()
     clipped = []
     for split, meta_split in (("train", "train"), ("test", "test"), ("test_seed2", "test")):
-        if not (src / "raw" / split).exists():
+        if not any((src / "raw" / split).glob("*.pfm")):   # a split that was not rendered
             continue
         meta = json.loads((src / f"transforms_{meta_split}.json").read_text(encoding="utf-8"))
         (dst / split).mkdir(parents=True, exist_ok=True)

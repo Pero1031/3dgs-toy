@@ -1,0 +1,49 @@
+{
+ "model": "D:\\3dgsdr_work\\output\\gm_bunny_r0.05_tex_dr2_add",
+ "iteration": 79000,
+ "rows_of_frames_png": [
+  "truth",
+  "render",
+  "reflection",
+  "view_dep_colour",
+  "constant_colour"
+ ],
+ "test": {
+  "views": 30,
+  "jod": 7.364706166585287,
+  "l1": 0.029477425301502488,
+  "highlights": {
+   "truth": 0.7250063558419545,
+   "render": 0.6416767517725627,
+   "reflection": 0.004663466382771731,
+   "view_dep_colour": 0.0,
+   "constant_colour": 0.637013292312622
+  },
+  "rest_of_object": {
+   "truth": 0.3952818959951401,
+   "render": 0.4000063439210256,
+   "reflection": 0.006438365081946055,
+   "view_dep_colour": 0.0,
+   "constant_colour": 0.3935679713884989
+  }
+ },
+ "train": {
+  "views": 30,
+  "jod": 7.3936164061228435,
+  "l1": 0.028728092253398403,
+  "highlights": {
+   "truth": 0.6950443704922994,
+   "render": 0.6093946695327759,
+   "reflection": 0.011075042778005202,
+   "view_dep_colour": 0.0,
+   "constant_colour": 0.5983196377754212
+  },
+  "rest_of_object": {
+   "truth": 0.36563691397507986,
+   "render": 0.36491174896558126,
+   "reflection": 0.006122617392490307,
+   "view_dep_colour": 0.0,
+   "constant_colour": 0.35878912508487704
+  }
+ }
+}

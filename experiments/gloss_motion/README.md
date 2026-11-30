@@ -8,8 +8,15 @@ Where it stands:
 - On a uniform, almost round blob the deformation field does not turn the object (two thirds of the true rotation,
   normals nearly fixed in the world). A textured, asymmetric object (the bunny) fixes the positions but not the
   normals: the deformation changes the sizes, so the shortest axis, which is the normal, switches with time.
-- Fixed sizes over time, a flatness loss and a local-rigidity loss, all taken from existing methods, bring the normal
-  error from 30° to 7° at the same PSNR, and the motion visibly improves.
+- Fixed sizes over time, a flatness loss and a local-rigidity loss, all taken from existing methods, make the normals
+  turn with the object (30° → 7° off the truth's turn) at the same PSNR, and the motion visibly improves.
+- But the normals are not the surface's normals: against the mesh the Gaussians are off by 28° (median) and the
+  rendered normal map by 12°. "7°" only says that they turn rigidly. With such normals no reflection model can place a
+  highlight.
+- Even with the mesh's normals given to the Gaussians (normal map 6° off) the highlights stay painted.
+- What painting can do, measured from the truth alone: the broad bright regions, 54–78%, which every model renders
+  exactly; the sharp highlights hardly (6–9% on the smooth shapes, 17–27% on the bunny). The models render 17–40% of
+  the sharp highlights' excess. The stimuli already make the highlights slide; the model cannot follow them.
 - In every dynamic run, including that one, the reflection component of 4DGS-DR carries almost nothing (at most 1% of
   the brightness of the highlights). The highlights are painted onto the surface as constant colour. What looked like
   "a reflection model with wrong normals" was a model that does not use its reflections.
@@ -364,6 +371,183 @@ views:
   what in the dynamic setting keeps the reflection strength at zero: one view per time, normals that are wrong while
   the motion forms, or a base colour that has already absorbed the highlights when the reflections start.
 
+### An appearance-only stage does not move the highlights into the reflections
+
+What the dynamic specular methods do instead of waiting for the reflection strength to grow: a view-independent base
+colour, geometry and motion fixed first, and a stage that trains only the appearance (SpectroMotion, ReflFlow;
+Ref-Gaussian re-initialises colour and reflection strength at its switch). 3DGS-DR itself relies on an SH-0 base for
+its first 10,000 iterations and on perturbing the colours every 1,000 iterations (`dist_color`); delaying the
+reflections to 9,000 above left only 1,000 of those iterations.
+
+Stage tried on the 67,000-iteration model (`--finetune_from 67000 --appearance_only --dist_color_until 75000
+--refl_floor 0.01`, 12,000 iterations, 20 min at 10 it/s): positions, sizes, rotations, opacities and the deformation
+frozen; trained are the base colour at SH degree 0, the reflection strength (raised to at least 0.01) and the cube
+map; colours perturbed every 1,000 iterations for the first 8,000.
+
+| | Before (67k) | After the stage (79k) |
+|---|---|---|
+| Reflection part inside the truth's highlights, test / train views | 0.006 / 0.024 | 0.010 / 0.033 |
+| Constant colour there, test views | 0.618 | 0.634 |
+| Gaussians with reflection strength above 0.02 (mean strength) | 28% (0.075) | 39% (0.127) |
+| JOD, test views | 7.74 | 7.49 (base colour without view dependence) |
+
+([`results/parts_bunny_tex_dr2_app.json`](results/parts_bunny_tex_dr2_app.json).) The reflection strength rises, but
+the reflection part of the image stays at 1–2% of the highlights: where the strength is high the cube map is dark, so
+the reflection term is used to darken, not to draw highlights. After each perturbation the colours return to the
+painted-on solution within the next 1,000 iterations. With geometry and motion right and frozen, the convex mix
+(1 − r) · base + r · reflection with a cube map limited to 0–1 still does not take up the highlights: a clear coat is
+a bright reflection added on top of a dark base, which this mix can only reach with a large r and an almost black
+map.
+
+### Additive shading does not either, and why: the normals are 28° off the surface
+
+Shading replaced by the appearance model of the closest published setup (Hirai et al. 2026, a rigid object moved
+under fixed light): image = albedo × diffuse light(normal) + reflection(reflected ray), with the diffuse light (SH of
+degree 2) and the reflection (the cube map, softplus, not limited to 1) shared by all Gaussians and the gloss uniform
+(`--shading additive`). Same stage as above, colours restarted from one grey and the cube map from zero
+(`--reinit_appearance`), 12,000 iterations, 20 min.
+
+| | Mix, 67k | Mix, appearance stage | Additive, appearance stage |
+|---|---|---|---|
+| Reflection part inside the truth's highlights, test / train views | 0.006 / 0.024 | 0.010 / 0.033 | 0.005 / 0.011 |
+| Colour attached to the surface there, test views | 0.618 | 0.634 | 0.637 |
+| JOD, test views | 7.74 | 7.49 | 7.37 |
+
+([`results/parts_bunny_tex_dr2_add.json`](results/parts_bunny_tex_dr2_add.json).) Restarted from grey, the albedo
+paints the highlights back within 4,000 iterations and the cube map goes dark.
+
+The measurement that explains all three ([`normal_error.py`](normal_error.py)): the Gaussians, moved to a time and
+taken back to the object's frame with the true rotation, against the mesh the stimulus was rendered from.
+
+| Model | Distance to the mesh, median (p90) | Normal against the mesh's vertex normal, median (quartiles) |
+|---|---|---|
+| Bunny as it was (30k) | 6.8 mm (15 mm) | 57° (38–74°), close to random axes (60°) |
+| Bunny with the changes (67k) | 6.3 mm (18 mm) | 27° (12–54°) |
+
+- The same at t = 0, 0.5 and 1 (27–29°): the normals turn rigidly, which is all that `deform_rotation.py` measures,
+  but they are not the surface's normals. A reflected ray is off by twice the normal's error.
+- It is not the scan's fine relief: the mesh's normals differ from their mean within 4 mm (two pixels) by 1.3°
+  (median), and the error is the same against the smoothed normals.
+- The flatness loss makes the Gaussians flat but nothing orients the flat side along the surface. In static 3DGS-DR
+  the reflections themselves pull the normals (normal propagation); here they never took hold. The methods for
+  dynamic scenes add a loss between the Gaussians' normals and the normals of the rendered depth (SpectroMotion,
+  ReflFlow, 2DGS), which was left out above because the rasterizer has no depth output.
+- With these normals the painted-on highlights are the best the model can do, for any shading formula and any loss.
+
+Pixel by pixel on the test views ([`depth_normal_check.py`](depth_normal_check.py)), where overlapping Gaussians
+average: the rendered normal map is 12.2° off the mesh (quartiles 7–21°), the normals of the rendered depth 13.6°
+(8–22°), and the depth itself lies on the mesh (2.9 mm from the nearest vertex, about the vertex spacing). At 256 px
+one pixel is 2 mm on the object, so 1 mm of depth noise turns a finite-difference normal by about 14°: the depth-normal
+loss (implemented as `--lambda_normal`, not yet used in a run) would pull the normals towards a target that is no
+better than they are.
+
+### Upper bound: true normals, and how much of a highlight can be painted
+
+True normals ([`oracle_normals.py`](oracle_normals.py), `--oracle_normals`): each Gaussian gets the mesh's normal at its
+place, turned with the true rotation. The rendered normal map is then 6.2° off the mesh (the Gaussians lie 6–7 mm
+around the surface, and the comparison itself has a few degrees of slack). Same additive appearance stage:
+
+| Additive appearance stage | Its own normals | True normals |
+|---|---|---|
+| Reflection part inside the truth's highlights, test / train views | 0.005 / 0.011 | 0.013 / 0.017 |
+| Reflection part on the rest of the object, test views | 0.006 | 0.004 |
+| Colour attached to the surface inside the highlights, test views | 0.637 | 0.631 |
+| JOD, test views | 7.37 | 7.35 |
+
+- With true normals the reflection lands on the highlights (three times the value on the rest) and does so on test
+  views as on training views. Right normals are necessary.
+- They are not sufficient: the reflection still carries 2% of the highlights; the albedo paints the rest.
+
+How good painting can be, from the truth alone ([`painted_bound.py`](painted_bound.py),
+[`results/painted_bound.txt`](results/painted_bound.txt)): the mesh's vertices are projected into the 30 test frames
+with the true rotation, and each surface point gets its mean over the sweep, the best value that can be attached to
+it. Two definitions of a highlight: the brightest 5% of the object in a frame (as in `render_parts.py`; mostly broad
+bright regions), and local highlights, pixels that exceed their surround (Gaussian, σ 3 px) by more than 0.08 (as
+"found" in `eval_gloss.py`; the lamps' sharp reflections). The share is the part of the excess (over the rest of the
+object, or over the surround) that painting reaches. For the candidates only the test view was rendered
+(`make_motion.py views ... --splits test`, 1.5–2 min each).
+
+| Stimulus (plain base, coat 0.05) | Sweep | Bright 5%: share painted | Local highlights: share painted |
+|---|---|---|---|
+| Sphere | 60° | 0.62 | 0.06 |
+| Blob1 | 60° | 0.66 | 0.07 |
+| Blob1 | 120° | 0.62 | 0.06 |
+| Blob1 | 180° | 0.54 | 0.06 |
+| Blob2 (twice the relief) | 60° | 0.63 | 0.09 |
+| Blob2 | 180° | 0.53 | 0.08 |
+| Bunny | 60° | 0.66 | 0.23 |
+| Bunny | 120° | 0.63 | 0.18 |
+| Bunny | 180° | 0.60 | 0.17 |
+| Bunny, textured | 60° | 0.78 | 0.27 |
+
+What the trained models render at the truth's local highlights (excess over the surround, as a share of the truth's;
+test views; [`local_highlights.py`](local_highlights.py)):
+
+| | Painted limit | Vanilla / 4DGS-DR as it was | With pinned motion | Truth, other noise seed |
+|---|---|---|---|---|
+| Blob1, 60° | 0.07 | 0.17 / 0.17 | | 0.99 |
+| Bunny, textured, 60° | 0.27 | 0.35 | 0.40 | 0.88 |
+
+- The broad bright regions can be painted (54–78%), and the models render them at exactly the painted value (bright
+  5%: 0.549 of a painted 0.556 on the blob, 0.644–0.652 of 0.660 on the textured bunny).
+- The sharp highlights cannot: on the smooth shapes painting reaches 6–9% at any sweep, so they slide already at 60°.
+  On the bunny 17–27% stays in place: its bumps and edges hold highlights, which makes it the stimulus on which
+  painting works best, not worst. A wider sweep hardly changes the sharp highlights; it mainly makes the broad
+  regions harder to paint.
+- The models render 17% (blob) and 35–40% (bunny) of the sharp highlights' excess: a little above painting, through
+  the view-dependent colour, and far below the truth. This, not a small remainder, is the missing gloss.
+- Rendering noise and sparkles cost 12% on the bunny (other-seed truth 0.88) and 1% on the blob.
+- Consequences: the stimuli need no change for the highlights to slide; the blob shows it best. What the model lacks
+  is a reflection that follows 1–3 px highlights, which needs normals well below the 6° that the "true normal" test
+  reached with these Gaussians (6–7 mm around the surface), so that test bounds this geometry, not the method.
+
+### Which metrics notice missing gloss ([`metric_table.py`](metric_table.py))
+
+Controlled degradations of the truth's test frames, scored like the models. "Moving part × a" keeps a of the part of
+each frame that moves over the surface (a = 0: everything attached to the surface, the painted picture; a = 1: the
+truth). "Peaks × b" dims the local highlights to b of their excess without moving or blurring anything. LPIPS is the
+VGG version of the 3DGS codes (lower is better); JOD is `vdp_loss.py`; "local hl" and "peak" are shares of the truth's
+(excess at the local highlights; 99.9th percentile of the linear luminance). PSNR is listed because the field reports
+it. All are per frame: none looks at time.
+
+| Blob1, sweep 60° | LPIPS | JOD | PSNR | Local hl | Peak |
+|---|---|---|---|---|---|
+| Truth, other noise seed | 0.003 | 9.66 | 43.4 | 0.99 | 1.00 |
+| Moving part × 0.75 / 0.5 / 0.25 | 0.004 / 0.017 / 0.047 | 9.13 / 8.07 / 7.19 | 37.9 / 31.9 / 28.4 | 0.78 / 0.57 / 0.35 | 0.77 / 0.58 / 0.44 |
+| Moving part × 0 (painted) | 0.099 | 6.57 | 25.9 | 0.13 | 0.39 |
+| Peaks × 0.8 / 0.6 / 0.4 | 0.001 / 0.005 / 0.013 | 9.53 / 9.03 / 8.57 | 43.7 / 37.7 / 34.2 | 0.85 / 0.70 / 0.55 | 0.82 / 0.67 / 0.54 |
+| Blur, σ 0.5 / 1 / 2 px | 0.008 / 0.065 / 0.137 | 9.58 / 8.63 / 7.40 | 40.3 / 31.7 / 27.6 | 0.81 / 0.45 / 0.11 | 0.81 / 0.58 / 0.44 |
+| Deformable 3DGS (40k) | 0.083 | 6.70 | 26.0 | 0.14 | 0.54 |
+| 4DGS-DR (61k) | 0.091 | 6.55 | 25.6 | 0.14 | 0.56 |
+
+| Bunny, textured, sweep 60° | LPIPS | JOD | PSNR | Local hl | Peak |
+|---|---|---|---|---|---|
+| Truth, other noise seed | 0.014 | 8.88 | 30.8 | 0.88 | 1.00 |
+| Moving part × 0.75 / 0.5 / 0.25 | 0.004 / 0.016 / 0.043 | 9.33 / 8.53 / 7.86 | 37.7 / 31.7 / 28.2 | 0.82 / 0.64 / 0.45 | 0.83 / 0.67 / 0.55 |
+| Moving part × 0 (painted) | 0.076 | 7.34 | 25.7 | 0.27 | 0.49 |
+| Peaks × 0.8 / 0.6 / 0.4 | 0.002 / 0.007 / 0.019 | 9.55 / 9.00 / 8.47 | 40.1 / 34.1 / 30.6 | 0.84 / 0.69 / 0.53 | 0.85 / 0.71 / 0.59 |
+| Blur, σ 0.5 / 1 / 2 px | 0.011 / 0.087 / 0.159 | 9.42 / 8.35 / 6.74 | 35.5 / 27.9 / 24.8 | 0.77 / 0.40 / 0.14 | 0.80 / 0.58 / 0.49 |
+| 4DGS-DR as it was (30k) | 0.058 | 7.56 | 25.9 | 0.33 | 0.61 |
+| With pinned motion (67k) | 0.049 | 7.74 | 26.3 | 0.39 | 0.69 |
+
+([`results/metrics_blob1.json`](results/metrics_blob1.json), [`results/metrics_bunny_tex.json`](results/metrics_bunny_tex.json);
+over time: [`results/variants_blob1.gif`](results/variants_blob1.gif),
+[`results/variants_bunny_tex.gif`](results/variants_bunny_tex.gif), columns truth, painted, moving part × 0.5,
+peaks × 0.6, model.)
+
+![Truth, painted, moving part x 0.5, peaks x 0.6 and 4DGS-DR on the blob](results/variants_blob1_frames.png)
+
+*Blob, frames 0, 10, 18 and 29. Rows: truth; painted (moving part × 0); moving part × 0.5; peaks × 0.6; 4DGS-DR.*
+
+- On the blob the trained models score like the painted picture on every measure (LPIPS 0.083–0.091 against 0.099,
+  JOD 6.6–6.7 against 6.57, local highlights 0.14 against 0.13): what they render is the truth with the moving part
+  removed. On the bunny they sit near "moving part × 0.25".
+- All three image metrics follow the loss of the moving part. None of them rates dimmer peaks as a large difference:
+  highlights at 60% (a clear loss of gloss to the eye) give LPIPS 0.005–0.007 and JOD 9.0, on the bunny less than
+  the difference between two noise seeds of the truth (0.014, 8.88). The gloss measures (local highlights, peak)
+  show it directly.
+- The models lose both: the moving part (local highlights 0.14–0.39) and the peaks (0.54–0.69 of the truth's).
+
 ### Reproduction
 
 ```
@@ -390,14 +574,15 @@ highlight position or motion may be for two moving objects to look like the same
 
 ## Next
 
-- Make the model use its reflections. The motion and the normals are now close enough (7°) that a reflection would
-  land near the right place, but the reflection strength stays at zero. Before another long run: how the dynamic
-  specular methods force the split (SpectroMotion trains the shading with geometry and deformation frozen; a base
-  colour without view dependence leaves the reflections as the only way to draw a highlight), and why 3DGS-DR's own
-  mechanism works on the still object and not here.
-- Only then does a loss on the images matter. `vdp_loss.py` is ready, pooled over the object; its one training run
-  so far was pooled over the whole image and on a model that could not respond.
-- Evaluation: the truth's fireflies and sparkles lower every score that rewards sharp detail. Either the truth is
-  rendered cleaner or the scores are read against the other-seed truth, not against 1.
-- The tolerance for highlight errors in a moving scene (how far from the truth still looks like the same material) is
-  not in the literature and stays a question for an observer experiment.
+- The stimuli stay: sharp highlights already slide at a 60° sweep (painting reaches 6–9% on the blob), and wider
+  sweeps add little. The textured blob would show sliding best; the bunny pins the motion best.
+- The missing gloss is the sharp highlights (17–40% rendered). Following them needs normals to a few degrees at the
+  pixel level; now 12° for the normal map, and the Gaussians lie 6–7 mm around the surface. Candidates from the
+  literature: surfels with a depth-normal loss (2DGS; Ref-Gaussian reports 2° on static scenes), at a resolution where
+  finite-difference normals are usable (at 256 px they are 14° off).
+- `vdp_loss.py` (pooled over the object), the additive shading and the appearance stage are in place for when the
+  geometry allows reflections.
+- Evaluation: use the local-highlight share next to JOD; read scores against the other-seed truth (fireflies and
+  sparkles cost 12% on the bunny).
+- The tolerance for highlight errors in motion (how far from the truth still looks like the same material) is not in
+  the literature and stays a question for an observer experiment.

@@ -13,6 +13,9 @@ further by rendering it again with the higher SH coefficients set to zero:
                                                                the highlights of the training views
     constant colour        (1 - r) * base_dc
 
+Models trained with --shading additive (image = albedo x diffuse light(normal) + reflection) have no view-dependent
+colour; their diffuse part is listed under "constant colour".
+
 For the test views and for as many training views, the script prints the mean of each part inside the truth's
 highlights (the brightest 5% of the object in each view) and on the rest of the object, and the visible difference
 (vdp_loss.py) of the whole render, so that training and test views are compared under the same conditions.
@@ -51,6 +54,10 @@ def parts_of(view, gaussians, pipe, bg, deform):
     gaussians._features_rest.data.zero_()
     dc = render(view, gaussians, pipe, bg, deform=deform)
     gaussians._features_rest.data.copy_(rest)
+    if "reflection_part" in full:   # --shading additive: albedo x diffuse light + reflection, no view-dependent colour
+        return {"truth": view.original_image[:3].cuda(), "render": full["render"],
+                "reflection": full["reflection_part"], "view_dep_colour": torch.zeros_like(full["render"]),
+                "constant_colour": full["diffuse_part"]}
     r = full["refl_strength_map"]
     return {"truth": view.original_image[:3].cuda(),
             "render": full["render"],
@@ -66,11 +73,17 @@ def main():
     parser.add_argument("--iteration", default=-1, type=int)
     parser.add_argument("--out", required=True, help="prefix of the outputs (.json, _frames.png)")
     parser.add_argument("--frames", nargs="*", type=int, default=[0, 10, 18, 29])
+    parser.add_argument("--sh0", action="store_true",
+                        help="the model was trained with the base colour at SH degree 0 (--appearance_only): the "
+                             "higher coefficients left in the file are not part of it")
     args = get_combined_args(parser)
     dataset, pipe = model.extract(args), pipeline.extract(args)
     gaussians = GaussianModel(dataset.sh_degree)
+    gaussians.configure(dataset)
     scene = Scene(dataset, gaussians, load_iteration=args.iteration, shuffle=False)
     bg = torch.zeros(3, device="cuda")
+    if args.sh0:
+        gaussians._features_rest.data.zero_()
     deform = DeformModel(dataset.is_blender, False)
     deform.use_scale = not getattr(dataset, "no_deform_scale", False)
     deform.load_weights(dataset.model_path, scene.loaded_iter)

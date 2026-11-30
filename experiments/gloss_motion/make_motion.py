@@ -379,7 +379,7 @@ def cmd_views(a):
         (root / f"transforms_{split}.json").write_text(json.dumps(
             {"camera_angle_x": math.radians(ms.FOV), "color_space": "linear-rec2020", "frames": fr}, indent=1),
             encoding="utf-8")
-    todo = [i for i, j in enumerate(jobs) if not j[1].exists()]
+    todo = [i for i, j in enumerate(jobs) if not j[1].exists() and j[1].parent.name in a.splits]
     if a.limit:
         todo = todo[:a.limit]
     print(f"{name}: {len(jobs)} views, {len(todo)} to render ({a.renderer})", flush=True)
@@ -453,6 +453,8 @@ def main():
     v.add_argument("--renderer", default="blender", choices=("blender", "gold"))
     v.add_argument("--device", default="CUDA", choices=("CPU", "CUDA", "OPTIX"), help="--renderer blender")
     v.add_argument("--texture", default="none", choices=("none", "noise"), help="a pattern on the base (TEXTURE)")
+    v.add_argument("--splits", nargs="+", default=["train", "test", "test_seed2"],
+                   help="render only these (e.g. test, to measure a stimulus with painted_bound.py before training)")
     v.add_argument("--texture-contrast", type=float, default=TEXTURE["contrast"])
     k = sub.add_parser("bcheck")
     k.add_argument("--device", default="CUDA", choices=("CPU", "CUDA", "OPTIX"))
