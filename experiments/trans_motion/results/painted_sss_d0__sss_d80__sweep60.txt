@@ -1,0 +1,10 @@
+display: sRGB(linear x 0.6); object pixels fully covered; means over the test frames
+                                              mean  contrast  sharpness  dark 10%  change  noise  over time
+bunny__sss_d0__sweep60__back       truth     0.359     0.696     0.0256     0.303          0.012      0.184
+                                   painted   0.368     0.633     0.0252     0.311   0.182
+                                   ratio      1.02      0.91       0.98      1.03
+bunny__sss_d80__sweep60__back      truth     0.411     0.554     0.0178     0.369          0.026      0.138
+                                   painted   0.416     0.519     0.0163     0.377   0.128
+                                   ratio      1.01      0.94       0.91      1.02
+bunny__sss_d80__sweep60__back against bunny__sss_d0__sweep60__back (truths, same pixels): mean |difference| / mean = 0.168; painted bunny__sss_d80__sweep60__back against the opaque truth: 0.243
+  cue ratios, truth of bunny__sss_d80__sweep60__back / truth of bunny__sss_d0__sweep60__back: contrast 0.80, sharpness 0.70, dark 10% 1.22

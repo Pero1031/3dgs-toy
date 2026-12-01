@@ -63,7 +63,7 @@ sys.path.insert(0, str(HERE.parent / "gloss"))
 import make_stimuli as ms  # noqa: E402
 from gs.dataset import read_pfm  # noqa: E402
 
-DATA = ROOT / "data" / "gloss_motion"
+DATA = ROOT / "data" / "gloss_motion"       # --data NAME: data/NAME instead
 AXIS = [0.0, 1.0, 0.0]
 SHAPES = list(ms.SHAPES) + ["bunny"]   # bunny.ply: make_bunny.py
 N_TRAIN = 150
@@ -145,20 +145,36 @@ BLENDER_SCRIPT = HERE / "blender_render.py"
 BLENDER_BASE = 0.092              # Principled base colour that gives GoLD_rayt's coat over a base of albedo 0.2 (bcalib)
 # --texture noise: a grey pattern on the base, fixed to the object (Blender only): noise in object coordinates (scale per
 # metre: about 15 features across the 0.43 m objects), its Fac mapped from fac_range to base x [1 - contrast, 1 + contrast]
+# Translucent series (Blender only, not matched to GoLD_rayt): a Principled BSDF whose base scatters below the surface
+# (Cycles' random walk). "mfp" is Blender's Subsurface Scale in metres with Radius (1, 1, 1): the distance light travels
+# inside; 0 is the opaque control (the same base as a diffuse surface). The dielectric surface (IOR 1.5) and its
+# roughness (Blender's) are the same in the whole series, and so is the base colour.
+SSS_ALBEDO, SSS_ROUGHNESS = 0.97, 0.2
+SSS_MFP_MM = (0, 20, 80, 320)
+MATERIALS = dict(ms.MATERIALS)
+for _d in SSS_MFP_MM:
+    MATERIALS[f"sss_d{_d}"] = {"type": "sss", "albedo": [SSS_ALBEDO] * 3, "mfp": _d / 1000.0, "ior": 1.5,
+                               "roughness": SSS_ROUGHNESS, "anisotropy": 0.0}
+# --light back: light from behind, where translucency shows (thin parts glow, the shadow side fills in). The environment
+# is dimmed to a fill and a distant lamp is added behind the object on the right of the test view (camera azimuth 20).
+# filter_glossy removes the fireflies of lamp -> rough bounce -> glossy coat paths (Cycles' "Filter Glossy").
+LIGHTS = {"env": {},
+          "back": {"env_scale": 0.3, "filter_glossy": 1.0,
+                   "sun": {"elev_deg": 30.0, "azim_deg": 140.0, "strength": 6.0, "angle_deg": 5.0}}}
 TEXTURE = {"type": "noise", "scale": 15.0, "detail": 2.0, "roughness": 0.5, "fac_range": [0.3, 0.7], "contrast": 0.8}
 
 
-def blender_cfg(shape, mat, device, size, jobs, base=None, texture=None):
+def blender_cfg(shape, mat, device, size, jobs, base=None, texture=None, env_turn=0.0, light="env"):
     """base: the Principled base colour of a layered material (default: the albedo of make_stimuli.MATERIALS);
     texture: a pattern on the base (TEXTURE)"""
-    m = dict(ms.MATERIALS[mat])
+    m = dict(MATERIALS[mat])
     if base is not None:
         m["blender_base_albedo"] = [float(base)] * 3
     if texture:
         m["texture"] = texture
-    return {"env": str(ms.ENV_GRAY.resolve()), "env_scale": ms.ENV_SCALE,
+    return {"env": str(ms.ENV_GRAY.resolve()), "env_scale": ms.ENV_SCALE, "env_turn_deg": env_turn,
             "mesh": str((ms.DATA / "mesh" / f"{shape}.ply").resolve()), "material": m,
-            "device": device, "size": size, "fov": ms.FOV, "jobs": jobs}
+            "device": device, "size": size, "fov": ms.FOV, "jobs": jobs, **LIGHTS[light]}
 
 
 def run_blender(cfg, cfg_path, every=0, log=None):
@@ -350,6 +366,7 @@ def cmd_views(a):
     texture = {**TEXTURE, "contrast": a.texture_contrast} if a.texture == "noise" else None
     assert blender or not texture, "the pattern is drawn by Blender only"
     name = (f"{a.shape}__{a.material}__{a.motion}{a.amplitude:g}" + ("__tex" if texture else "")
+            + (f"__env{a.env_turn:g}" if a.env_turn else "") + ("" if a.light == "env" else f"__{a.light}")
             + ("" if blender else "__gold"))
     root = DATA / name
     for sub in ("scenes", "raw/train", "raw/test", "raw/test_seed2", "train", "test", "test_seed2"):
@@ -359,13 +376,13 @@ def cmd_views(a):
          "axis": AXIS, "centre": ms.TARGET, "angle": "sweep: -A/2 + A t; swing: A/2 sin(2 pi t); positive = right-handed "
                                                        "about the axis (azimuth of object points increases)",
          "test_view_elev_azim": TEST_VIEW, "renderer": a.renderer,
-         "blender_base_albedo": BLENDER_BASE if blender and ms.MATERIALS[a.material]["type"] == "layered" else None,
-         "texture": texture},
+         "blender_base_albedo": BLENDER_BASE if blender and MATERIALS[a.material]["type"] == "layered" else None,
+         "texture": texture, "env_turn_deg": a.env_turn, "light": LIGHTS[a.light], "material_def": MATERIALS[a.material]},
         indent=1), encoding="utf-8")
     jobs, bjobs, frames = [], [], {"train": [], "test": []}
     for k, (split, vname, frm, t) in enumerate(views(a.motion, a.amplitude)):
         deg = angle(t, a.motion, a.amplitude)
-        spp = ms.SPP_TRAIN if split == "train" else ms.SPP_TEST
+        spp = int((ms.SPP_TRAIN if split == "train" else ms.SPP_TEST) * a.spp_scale)
         raw = (root / "raw" / split / f"{vname}.pfm").as_posix()
         sc = root / "scenes" / f"{split}_{vname}.json"
         if not blender:
@@ -386,8 +403,9 @@ def cmd_views(a):
     t0 = time.time()
     with open(root / "render.log", "a", encoding="utf-8") as log:
         if blender and todo:
-            base = BLENDER_BASE if ms.MATERIALS[a.material]["type"] == "layered" else None
-            run_blender(blender_cfg(a.shape, a.material, a.device, a.size, [bjobs[i] for i in todo], base, texture),
+            base = BLENDER_BASE if MATERIALS[a.material]["type"] == "layered" else None
+            run_blender(blender_cfg(a.shape, a.material, a.device, a.size, [bjobs[i] for i in todo], base, texture,
+                                    a.env_turn, a.light),
                         root / "scenes" / "blender_jobs.json", every=10, log=log)
         for i, (sc, raw, _) in enumerate([] if blender else [jobs[i] for i in todo]):
             dt = run(sc, raw)
@@ -445,7 +463,7 @@ def main():
     bt.add_argument("--spp", type=int, default=512)
     v = sub.add_parser("views")
     v.add_argument("shape", choices=SHAPES)
-    v.add_argument("material", choices=list(ms.MATERIALS))
+    v.add_argument("material", choices=list(MATERIALS))
     v.add_argument("--motion", default="sweep", choices=("sweep", "swing"))
     v.add_argument("--amplitude", type=float, default=60.0, help="degrees (sweep: total turn; swing: peak to peak)")
     v.add_argument("--size", type=int, default=256)
@@ -455,10 +473,17 @@ def main():
     v.add_argument("--texture", default="none", choices=("none", "noise"), help="a pattern on the base (TEXTURE)")
     v.add_argument("--splits", nargs="+", default=["train", "test", "test_seed2"],
                    help="render only these (e.g. test, to measure a stimulus with painted_bound.py before training)")
+    v.add_argument("--light", default="env", choices=list(LIGHTS), help="env: the environment alone; back: LIGHTS")
+    v.add_argument("--spp-scale", type=float, default=1.0, help="multiplies the samples per pixel (512 train, 1024 test)")
+    v.add_argument("--env-turn", type=float, default=0.0,
+                   help="turn the environment about the vertical axis (degrees; Blender only), e.g. to light from behind")
     v.add_argument("--texture-contrast", type=float, default=TEXTURE["contrast"])
     k = sub.add_parser("bcheck")
     k.add_argument("--device", default="CUDA", choices=("CPU", "CUDA", "OPTIX"))
+    ap.add_argument("--data", default="gloss_motion", help="data/<this> (before the subcommand)")
     a = ap.parse_args()
+    global DATA
+    DATA = ROOT / "data" / a.data
     {"check": cmd_check, "preview": cmd_preview, "views": cmd_views, "bcompare": cmd_bcompare, "bcalib": cmd_bcalib, "btime": cmd_btime,
      "bcheck": cmd_bcheck}[a.cmd](a)
 

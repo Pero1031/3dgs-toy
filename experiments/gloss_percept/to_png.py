@@ -64,6 +64,8 @@ def main():
     ap.add_argument("name", help="data set under --src-root, e.g. blob1__coat_r0.05")
     ap.add_argument("--src-root", default="data/gloss_percept")
     ap.add_argument("--dst-root", default="data/gloss_percept_png")
+    ap.add_argument("--exposure", type=float, default=EXPOSURE,
+                    help="display exposure (the bright, weakly absorbing data of trans_motion uses 0.6)")
     a = ap.parse_args()
     src = ROOT / a.src_root / a.name
     dst = ROOT / a.dst_root / a.name
@@ -85,11 +87,11 @@ def main():
             if premult:
                 x = np.where(m > 1e-3, x / np.maximum(m, 1e-3), 0)
             obj = m[..., 0] > 0.99
-            clipped.append((x[obj].max(-1) * EXPOSURE >= 1).mean())
-            rgba = np.concatenate([srgb(x * EXPOSURE), m], -1)
+            clipped.append((x[obj].max(-1) * a.exposure >= 1).mean())
+            rgba = np.concatenate([srgb(x * a.exposure), m], -1)
             imageio.imwrite(dst / split / f"{name}.png", np.round(rgba * 255).astype(np.uint8))
             frames.append({**f, "file_path": f"{split}/{name}"})
-        (dst / f"transforms_{split}.json").write_text(json.dumps({**meta, "color_space": "display-srgb", "frames": frames}, indent=1), encoding="utf-8")
+        (dst / f"transforms_{split}.json").write_text(json.dumps({**meta, "color_space": "display-srgb", "exposure": a.exposure, "frames": frames}, indent=1), encoding="utf-8")
         print(f"{split}: {len(frames)} views")
     rng = np.random.default_rng(0)
     write_ply(dst / "points3d.ply", rng.uniform(-INIT_EXTENT, INIT_EXTENT, (INIT_POINTS, 3)).astype(np.float32),

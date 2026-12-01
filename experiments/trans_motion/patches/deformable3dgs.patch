@@ -1,0 +1,195 @@
+diff --git a/arguments/__init__.py b/arguments/__init__.py
+index beecf64..db0c016 100644
+--- a/arguments/__init__.py
++++ b/arguments/__init__.py
+@@ -60,6 +60,9 @@ class ModelParams(ParamGroup):
+         self.load2gpu_on_the_fly = False
+         self.is_blender = False
+         self.is_6dof = False
++        self.no_deform_scale = False  # ignore the deformation's size output (sizes fixed over time)
++        self.oracle_amplitude = 0.0   # > 0: replace the deformation by the true turn, A (t - 0.5) degrees about +y
++        self.shading_field = False    # colour = the Gaussian's colour x S(world position, world normal), an MLP
+         super().__init__(parser, "Loading Parameters", sentinel)
+ 
+     def extract(self, args):
+diff --git a/gaussian_renderer/__init__.py b/gaussian_renderer/__init__.py
+index 27da037..217fb93 100644
+--- a/gaussian_renderer/__init__.py
++++ b/gaussian_renderer/__init__.py
+@@ -92,7 +92,21 @@ def render(viewpoint_camera, pc: GaussianModel, pipe, bg_color: torch.Tensor, d_
+     # from SHs in Python, do it. If not, then SH -> RGB conversion will be done by rasterizer.
+     shs = None
+     colors_precomp = None
+-    if colors_precomp is None:
++    field = getattr(pc, "shading_field", None)
++    if field is not None:        # --shading_field: the Gaussian's colour x a shading fixed in the world
++        from utils.general_utils import build_rotation
++        n_g = pc.get_xyz.shape[0]
++        idx = torch.arange(n_g, device="cuda")
++        k = pc.get_scaling.argmin(dim=1)                                   # the shortest axis is the normal
++        n_can = build_rotation(pc.get_rotation)[idx, :, k]
++        sign = torch.sign(((pc.get_xyz - pc.get_xyz.mean(0, keepdim=True)) * n_can).sum(-1)).detach()
++        sign = torch.where(sign == 0, torch.ones_like(sign), sign)         # outward at the canonical pose
++        normal = build_rotation(rotations)[idx, :, k] * sign[:, None]
++        shs_view = pc.get_features.transpose(1, 2).view(-1, 3, (pc.max_sh_degree + 1) ** 2)
++        dir_pp = means3D.detach() - viewpoint_camera.camera_center.repeat(n_g, 1)
++        base = torch.clamp_min(eval_sh(pc.active_sh_degree, shs_view, dir_pp / dir_pp.norm(dim=1, keepdim=True)) + 0.5, 0.0)
++        colors_precomp = base * field(means3D, normal)
++    elif colors_precomp is None:
+         if pipe.convert_SHs_python:
+             shs_view = pc.get_features.transpose(1, 2).view(-1, 3, (pc.max_sh_degree + 1) ** 2)
+             dir_pp = (pc.get_xyz - viewpoint_camera.camera_center.repeat(pc.get_features.shape[0], 1))
+@@ -101,8 +115,6 @@ def render(viewpoint_camera, pc: GaussianModel, pipe, bg_color: torch.Tensor, d_
+             colors_precomp = torch.clamp_min(sh2rgb + 0.5, 0.0)
+         else:
+             shs = pc.get_features
+-    else:
+-        colors_precomp = override_color
+ 
+     # Rasterize visible Gaussians to image, obtain their radii (on screen).
+     rendered_image, radii, depth = rasterizer(
+diff --git a/render.py b/render.py
+index 7996030..5e9df17 100644
+--- a/render.py
++++ b/render.py
+@@ -302,7 +302,10 @@ def render_sets(dataset: ModelParams, iteration: int, pipeline: PipelineParams,
+         gaussians = GaussianModel(dataset.sh_degree)
+         scene = Scene(dataset, gaussians, load_iteration=iteration, shuffle=False)
+         deform = DeformModel(dataset.is_blender, dataset.is_6dof)
++        deform.no_scale = dataset.no_deform_scale
+         deform.load_weights(dataset.model_path)
++        deform.setup_extras(dataset, gaussians)
++        deform.load_shading()
+ 
+         bg_color = [1, 1, 1] if dataset.white_background else [0, 0, 0]
+         background = torch.tensor(bg_color, dtype=torch.float32, device="cuda")
+diff --git a/scene/deform_model.py b/scene/deform_model.py
+index dedabad..8d20463 100644
+--- a/scene/deform_model.py
++++ b/scene/deform_model.py
+@@ -7,14 +7,65 @@ from utils.system_utils import searchForMaxIteration
+ from utils.general_utils import get_expon_lr_func
+ 
+ 
++def quat_mul(q1, q2):
++    w1, x1, y1, z1 = q1[..., 0], q1[..., 1], q1[..., 2], q1[..., 3]
++    w2, x2, y2, z2 = q2[..., 0], q2[..., 1], q2[..., 2], q2[..., 3]
++    return torch.stack((w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2, w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
++                        w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2, w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2), dim=-1)
++
++
++class ShadingField(nn.Module):
++    """--shading_field: a shading fixed in the world, S(position, normal) > 0; starts at 1"""
++
++    def __init__(self, x_scale=4.0, width=128):
++        super().__init__()
++        self.x_scale = x_scale
++        self.fx, self.fn = (1.0, 2.0, 4.0, 8.0), (1.0, 2.0)
++        d = 3 * (1 + 2 * len(self.fx)) + 3 * (1 + 2 * len(self.fn))
++        self.net = nn.Sequential(nn.Linear(d, width), nn.ReLU(), nn.Linear(width, width), nn.ReLU(),
++                                 nn.Linear(width, width), nn.ReLU(), nn.Linear(width, 3))
++        nn.init.zeros_(self.net[-1].weight)
++        nn.init.zeros_(self.net[-1].bias)
++
++    @staticmethod
++    def enc(v, freqs):
++        return torch.cat([v] + [f(k * v) for k in freqs for f in (torch.sin, torch.cos)], dim=-1)
++
++    def forward(self, x, n):
++        return torch.exp(self.net(torch.cat([self.enc(x * self.x_scale, self.fx), self.enc(n, self.fn)], dim=-1)))
++
++
+ class DeformModel:
+     def __init__(self, is_blender=False, is_6dof=False):
+         self.deform = DeformNetwork(is_blender=is_blender, is_6dof=is_6dof).cuda()
+         self.optimizer = None
+         self.spatial_lr_scale = 5
+ 
++    def setup_extras(self, dataset, gaussians):
++        """--oracle_amplitude, --shading_field (call after the Gaussians exist)"""
++        self.gaussians = gaussians
++        self.oracle_amplitude = float(getattr(dataset, "oracle_amplitude", 0.0))
++        self.shading = None
++        self.shading_optimizer = None
++        if getattr(dataset, "shading_field", False):
++            self.shading = ShadingField().cuda()
++            self.shading_optimizer = torch.optim.Adam(self.shading.parameters(), lr=1e-3)
++            self.shading_lr = get_expon_lr_func(lr_init=1e-3, lr_final=1e-4, max_steps=40000)
++        gaussians.shading_field = self.shading
++
+     def step(self, xyz, time_emb):
+-        return self.deform(xyz, time_emb)
++        if getattr(self, "oracle_amplitude", 0.0):       # the true rigid turn about +y; the canonical pose is t = 0.5
++            import math
++            th = math.radians(self.oracle_amplitude * (float(time_emb[0, 0]) - 0.5))
++            c, s = math.cos(th), math.sin(th)
++            R = torch.tensor([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]], device="cuda")
++            x, q = self.gaussians.get_xyz, self.gaussians.get_rotation
++            qR = torch.tensor([math.cos(th / 2), 0.0, math.sin(th / 2), 0.0], device="cuda").expand_as(q)
++            return x @ R.T - x, quat_mul(qR, q) - q, 0.0
++        d_xyz, d_rotation, d_scaling = self.deform(xyz, time_emb)
++        if getattr(self, "no_scale", False):  # --no_deform_scale: sizes fixed over time
++            d_scaling = 0.0
++        return d_xyz, d_rotation, d_scaling
+ 
+     def train_setting(self, training_args):
+         l = [
+@@ -33,6 +84,8 @@ class DeformModel:
+         out_weights_path = os.path.join(model_path, "deform/iteration_{}".format(iteration))
+         os.makedirs(out_weights_path, exist_ok=True)
+         torch.save(self.deform.state_dict(), os.path.join(out_weights_path, 'deform.pth'))
++        if getattr(self, 'shading', None) is not None:
++            torch.save(self.shading.state_dict(), os.path.join(out_weights_path, 'shading.pth'))
+ 
+     def load_weights(self, model_path, iteration=-1):
+         if iteration == -1:
+@@ -41,6 +94,11 @@ class DeformModel:
+             loaded_iter = iteration
+         weights_path = os.path.join(model_path, "deform/iteration_{}/deform.pth".format(loaded_iter))
+         self.deform.load_state_dict(torch.load(weights_path))
++        self.loaded_dir = os.path.dirname(weights_path)
++
++    def load_shading(self):
++        if getattr(self, 'shading', None) is not None:
++            self.shading.load_state_dict(torch.load(os.path.join(self.loaded_dir, 'shading.pth')))
+ 
+     def update_learning_rate(self, iteration):
+         for param_group in self.optimizer.param_groups:
+diff --git a/train.py b/train.py
+index bc9b03f..2af5157 100644
+--- a/train.py
++++ b/train.py
+@@ -35,10 +35,12 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations):
+     tb_writer = prepare_output_and_logger(dataset)
+     gaussians = GaussianModel(dataset.sh_degree)
+     deform = DeformModel(dataset.is_blender, dataset.is_6dof)
++    deform.no_scale = dataset.no_deform_scale
+     deform.train_setting(opt)
+ 
+     scene = Scene(dataset, gaussians)
+     gaussians.training_setup(opt)
++    deform.setup_extras(dataset, gaussians)
+ 
+     bg_color = [1, 1, 1] if dataset.white_background else [0, 0, 0]
+     background = torch.tensor(bg_color, dtype=torch.float32, device="cuda")
+@@ -87,7 +89,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations):
+             viewpoint_cam.load2device()
+         fid = viewpoint_cam.fid
+ 
+-        if iteration < opt.warm_up:
++        if iteration < opt.warm_up and not deform.oracle_amplitude:
+             d_xyz, d_rotation, d_scaling = 0.0, 0.0, 0.0
+         else:
+             N = gaussians.get_xyz.shape[0]
+@@ -161,6 +163,11 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations):
+                 gaussians.optimizer.zero_grad(set_to_none=True)
+                 deform.optimizer.zero_grad()
+                 deform.update_learning_rate(iteration)
++                if deform.shading_optimizer is not None:
++                    deform.shading_optimizer.step()
++                    deform.shading_optimizer.zero_grad()
++                    for g in deform.shading_optimizer.param_groups:
++                        g['lr'] = deform.shading_lr(iteration)
+ 
+     print("Best PSNR = {} in Iteration {}".format(best_psnr, best_iteration))
+ 

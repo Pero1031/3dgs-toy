@@ -6,7 +6,7 @@ Runs inside Blender (4.5):
     blender -b --factory-startup --python experiments/gloss_motion/blender_render.py -- JOBS.json
 
 JOBS.json (written by make_motion.py):
-    {"env": hdr, "env_scale": 2.0, "mesh": ply, "material": {...as in make_stimuli.MATERIALS},
+    {"env": hdr, "env_scale": 2.0, "env_turn_deg": 0, "mesh": ply, "material": {...as in make_stimuli.MATERIALS},
      "device": "OPTIX" | "CUDA" | "CPU", "size": 256, "fov": 30,
      "jobs": [{"c2w": 4x4 camera-to-world in the y-up world of GoLD_rayt (OpenGL convention), "rotate_deg": angle about
                the vertical axis, "spp": 512, "seed": 1, "out": ".../name.pfm"}, ...]}
@@ -68,7 +68,7 @@ def setup(cfg):
     cy.use_denoising = False
     cy.sample_clamp_direct = 0.0
     cy.sample_clamp_indirect = 0.0
-    cy.blur_glossy = 0.0
+    cy.blur_glossy = cfg.get("filter_glossy", 0.0)      # > 0 widens glossy lobes after a blurry bounce (fewer fireflies)
     cy.max_bounces = cy.diffuse_bounces = cy.glossy_bounces = cy.transmission_bounces = 16
     cy.caustics_reflective = cy.caustics_refractive = True
     cy.pixel_filter_type = "BOX"
@@ -95,8 +95,30 @@ def setup(cfg):
     bg = nt.nodes.new("ShaderNodeBackground")
     bg.inputs["Strength"].default_value = cfg["env_scale"]
     out = nt.nodes.new("ShaderNodeOutputWorld")
+    if cfg.get("env_turn_deg"):
+        tc = nt.nodes.new("ShaderNodeTexCoord")
+        mp = nt.nodes.new("ShaderNodeMapping")
+        mp.vector_type = "POINT"
+        mp.inputs["Rotation"].default_value = (0.0, 0.0, -math.radians(cfg["env_turn_deg"]))
+        nt.links.new(tc.outputs["Generated"], mp.inputs["Vector"])
+        nt.links.new(mp.outputs["Vector"], tex.inputs["Vector"])
     nt.links.new(tex.outputs["Color"], bg.inputs["Color"])
     nt.links.new(bg.outputs["Background"], out.inputs["Surface"])
+
+    # an optional distant lamp: {"elev_deg", "azim_deg" (the direction to the lamp, as make_stimuli.cam_from),
+    # "strength" (irradiance on a surface facing it), "angle_deg" (its angular diameter)}
+    if cfg.get("sun"):
+        from mathutils import Vector
+        su = cfg["sun"]
+        e, az = math.radians(su["elev_deg"]), math.radians(su["azim_deg"])
+        to_lamp = CONV.to_3x3() @ Vector((math.cos(e) * math.sin(az), math.sin(e), math.cos(e) * math.cos(az)))
+        ld = bpy.data.lights.new("sun", "SUN")
+        ld.energy = su["strength"]
+        ld.angle = math.radians(su["angle_deg"])
+        lamp = bpy.data.objects.new("sun", ld)
+        lamp.rotation_mode = "QUATERNION"
+        lamp.rotation_quaternion = to_lamp.to_track_quat("Z", "Y")      # a sun lamp shines along its -z
+        sc.collection.objects.link(lamp)
 
     # mesh
     bpy.ops.wm.ply_import(filepath=cfg["mesh"])
@@ -128,9 +150,22 @@ def setup(cfg):
         b.inputs["Coat Roughness"].default_value = m["coat"]["roughness"]
         b.inputs["Coat IOR"].default_value = m["coat"]["ior"]
         b.inputs["Coat Tint"].default_value = (1.0, 1.0, 1.0, 1.0)
+    elif m["type"] == "sss":
+        # translucent series: the base scatters below the surface (random walk); mfp 0 = the same base, opaque
+        b = mt.nodes.new("ShaderNodeBsdfPrincipled")
+        b.subsurface_method = "RANDOM_WALK"
+        b.inputs["Base Color"].default_value = (*m["albedo"], 1.0)
+        b.inputs["Metallic"].default_value = 0.0
+        b.inputs["IOR"].default_value = m["ior"]
+        b.inputs["Roughness"].default_value = m["roughness"]
+        b.inputs["Subsurface Weight"].default_value = 1.0 if m["mfp"] > 0 else 0.0
+        b.inputs["Subsurface Radius"].default_value = (1.0, 1.0, 1.0)
+        b.inputs["Subsurface Scale"].default_value = m["mfp"]
+        b.inputs["Subsurface Anisotropy"].default_value = m["anisotropy"]
     else:
         raise SystemExit(f"material type {m['type']} is not matched in Blender")
     if m.get("texture"):
+        assert m["type"] != "sss"
         # a grey pattern fixed to the object: noise in object coordinates (metres), base x [1 - c, 1 + c]
         tx = m["texture"]
         tc = mt.nodes.new("ShaderNodeTexCoord")

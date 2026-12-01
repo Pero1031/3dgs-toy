@@ -1,0 +1,5 @@
+detail: display value minus its Gaussian blur (sigma 4 px); r(f): correlation of the detail of consecutive test frames along the mesh turned at f x the true speed; means over the frame pairs
+bunny__sss_d80__sweep60__back: 30 test frames, 2.1 degrees per step
+                             r(1)  best f  r(best)   r(0)   best f per frame pair: 10 / 50 / 90%
+  truth                     0.904    0.95    0.905  0.816   0.80 / 0.95 / 0.96
+  4DGS                      0.946    0.75    0.956  0.888   0.69 / 0.75 / 0.85

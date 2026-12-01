@@ -1,0 +1,23 @@
+bunny__sss_d0__sweep180__back: 30 test frames
+                               mean  contrast  sharpness  dark 10%  change
+truth                         0.388     0.682     0.0285     0.298
+truth, other noise seed       0.388     0.682     0.0285     0.298   0.014
+7k                            0.359     0.712     0.0204     0.296   0.186
+20k                           0.387     0.676     0.0250     0.308   0.089
+40k                           0.386     0.682     0.0280     0.301   0.086
+bunny__sss_d80__sweep180__back: 30 test frames
+                               mean  contrast  sharpness  dark 10%  change
+truth                         0.449     0.526     0.0200     0.374
+truth, other noise seed       0.449     0.526     0.0200     0.374   0.025
+7k                            0.414     0.587     0.0173     0.331   0.137
+20k                           0.447     0.524     0.0167     0.372   0.052
+40k                           0.446     0.527     0.0188     0.368   0.052
+position between the truths (0 = opaque truth, 1 = translucent truth):
+  opaque, truth, other noise seed          contrast  0.00, sharpness -0.00, dark 10% -0.00
+  opaque, 7k                               contrast -0.19, sharpness  0.95, dark 10% -0.04
+  opaque, 20k                              contrast  0.04, sharpness  0.41, dark 10%  0.13
+  opaque, 40k                              contrast  0.00, sharpness  0.06, dark 10%  0.04
+  translucent, truth, other noise seed     contrast  1.00, sharpness  1.00, dark 10%  1.00
+  translucent, 7k                          contrast  0.61, sharpness  1.32, dark 10%  0.43
+  translucent, 20k                         contrast  1.01, sharpness  1.39, dark 10%  0.98
+  translucent, 40k                         contrast  0.99, sharpness  1.14, dark 10%  0.93

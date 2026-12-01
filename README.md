@@ -16,6 +16,7 @@ tests the cause, and where possible tries a fix. Everything runs on one Quadro M
 | **Gloss in motion** | A turning glossy object: the deformation field gets the normals wrong by 30°. Fixed sizes, flatness and local rigidity bring that to 7°. Yet the reflection model stays unused: the highlights are painted onto the surface |
 | **Colour** | On wide-gamut scenes, the clamp of colour at 0 costs exactly what clipping the truth costs (Δu'v' 0.022). PSNR does not show it |
 | **Translucency** | A relightable method (R3DG) relights wax as if it were opaque: 2–3× the true shading contrast |
+| **Translucency in motion** | A translucent object turning under a fixed light: still frames keep the look, but the bumps swim, because the Gaussians turn 31–42° of 90° and redraw the shading. A shading fixed in the world, S(position, normal), keeps both when the motion is given |
 
 ![D-NeRF jumpingjacks: ground truth, render, and the canonical Gaussians](experiments/dynamic/figures/dnerf_jumpingjacks.png)
 
@@ -100,6 +101,23 @@ Scene-linear ground truth with colours outside sRGB, scored in CIE terms (ΔE00,
 - The relit wax has 2–3× the shading contrast of the truth under every light, a cue to opacity. Training five times
   longer does not change it: the material model has no scattering.
 - PSNR ranks the conditions differently from the image cues.
+
+### [Translucency in motion: a translucent object that turns under a fixed light](docs/trans_motion.md)
+
+A back-lit bunny, opaque or translucent, turns by 180°. Scored with image cues to translucency and with the motion of
+the surface detail, not PSNR.
+
+- Still frames keep the look: shading contrast 0.527 against 0.526 (translucent) and 0.682 against 0.682 (opaque).
+- The video does not: a Gaussian's colour is fixed over time, so the Gaussians stay with the light instead of the
+  surface (31–42° of 90°), and the bumps are redrawn from frame to frame (detail kept between frames: 0.62 against
+  0.78 in the truth).
+- Colour × a shading fixed in the world, S(position, normal), with the true motion: change against the truth 3.6%
+  (4DGS 5.2%, noise 2.5%), detail kept 0.84. The normal alone makes the translucent object look opaque.
+- Open: whether the motion comes out right when it is learned together with the shading.
+
+![Truth, 4DGS, true motion with a shading fixed in the world](experiments/trans_motion/results/oracle_sf_sweep180_frames.png)
+
+*Left to right: truth, 4DGS, true motion with the shading field.*
 
 A [literature survey of glossy 3DGS methods](experiments/gloss/reports/glossy_3dgs_literature_survey.md) is
 organised around the failure modes above.
