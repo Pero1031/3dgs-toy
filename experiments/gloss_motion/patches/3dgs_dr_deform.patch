@@ -1,0 +1,676 @@
+diff --git a/arguments/__init__.py b/arguments/__init__.py
+index 1a8c809..c5c3d74 100644
+--- a/arguments/__init__.py
++++ b/arguments/__init__.py
+@@ -48,6 +48,16 @@ class ModelParams(ParamGroup):
+         self._white_background = False
+         self.data_device = "cuda"
+         self.eval = False
++        self.deform = False      # deformation field of Deformable 3D Gaussians (time from the frames' "time")
++        self.is_blender = False  # its D-NeRF variant of the time embedding
++        self.shading = "mix"     # "mix": 3DGS-DR's (1 - r) base + r reflection. "additive": albedo x diffuse light(normal)
++                                 # + reflection(reflected ray), light and reflection shared by all Gaussians, gloss
++                                 # uniform (the appearance model of Hirai et al. 2026 for an object moved under fixed light)
++        self.oracle_normals = ""  # upper-bound test: a file of true normals per Gaussian in the object's frame
++                                  # (experiments/gloss_motion/oracle_normals.py), turned with the true rotation
++        self.oracle_amplitude = 60.0   # its sweep in degrees (-A/2 + A t about +y)
++        self.no_deform_scale = False  # --deform: sizes fixed over time (the deformation's size output is not used), so
++                                      # the shortest axis (the normal) cannot change with time
+         super().__init__(parser, "Loading Parameters", sentinel)
+ 
+     def extract(self, args):
+@@ -88,6 +98,30 @@ class OptimizationParams(ParamGroup):
+         self.prune_opacity_threshold = 0.005
+ 
+         self.init_until_iter = 3000 #3000
++        self.warm_up = 3000            # --deform: no deformation up to this iteration
++        self.deform_lr_max_steps = 0   # --deform: decay of the deformation's learning rate (0: the whole run)
++        self.lambda_flat = 0.0         # weight of the mean shortest size (PGSR, NeuSG: 100)
++        self.flat_from_iter = 3000
++        self.lambda_normal = 0.0       # weight of 1 - cos between the Gaussians' normals and the normals of the rendered
++                                       # depth (2DGS: 0.05, SpectroMotion: 0.01)
++        self.normal_from_iter = 0
++        self.lambda_rigid = 0.0        # --deform: local rigidity loss of Dynamic 3D Gaussians (theirs: 4)
++        self.rigid_k = 20              # its neighbours (nearest in the canonical space)
++        self.rigid_weight = 2000.0     # its weights exp(-rigid_weight d^2)
++        self.rigid_samples = 8192      # Gaussians it is evaluated on per iteration
++        self.lambda_vdp = 0.0          # weight of the visible-difference loss (experiments/gloss_motion/vdp_loss.py)
++        self.vdp_from_iter = 0
++        self.vdp_code = "D:/project/3dgs-toy/experiments/gloss_motion"
++        self.appearance_only = False   # with --finetune_from: geometry (positions, sizes, rotations, opacities) and the
++                                       # deformation are frozen; only the base colour (SH degree 0), the reflection
++                                       # strength and the environment map are trained (the shading stage of
++                                       # SpectroMotion / ReflFlow, with 3DGS-DR's colour perturbation)
++        self.dist_color_until = 0      # --appearance_only: 3DGS-DR's dist_color every 1000 iterations up to this one
++        self.refl_floor = 0.0          # --appearance_only: reflection strength raised to at least this at the start
++        self.reinit_appearance = False # --appearance_only: start the colours from one grey and the cube map from zero
++        self.dlight_lr = 0.01          # --shading additive: learning rate of the shared diffuse light
++        self.finetune_from = 0         # continue from the model saved at this iteration in the model path (ply + deform)
++        self.stop_at = 0               # stop (and save a checkpoint) at this iteration; schedules stay those of --iterations
+         self.feature_rest_from_iter = 10_000
+         self.normal_prop_until_iter = 24_000 #24_000
+         self.opac_lr0_interval = 200
+diff --git a/eval.py b/eval.py
+index a7a0d55..e2c7ef8 100644
+--- a/eval.py
++++ b/eval.py
+@@ -14,8 +14,9 @@ from gaussian_renderer import GaussianModel
+ from utils.image_utils import psnr
+ from utils.loss_utils import ssim
+ from lpipsPyTorch import get_lpips_model
++from scene.deform_model import DeformModel
+ 
+-def render_set(model_path, name, iteration, views, gaussians, pipeline, background, save_ims):
++def render_set(model_path, name, iteration, views, gaussians, pipeline, background, save_ims, deform=None):
+     if save_ims:
+         render_path = os.path.join(model_path, name, "ours_{}".format(iteration), "renders")
+         #gts_path = os.path.join(model_path, name, "ours_{}".format(iteration), "gt")
+@@ -38,7 +39,7 @@ def render_set(model_path, name, iteration, views, gaussians, pipeline, backgrou
+     for idx, view in enumerate(tqdm(views, desc="Rendering progress")):
+         view.refl_mask = None # when evaluating, refl mask is banned
+         t1 = time.time()
+-        rendering = render(view, gaussians, pipeline, background)
++        rendering = render(view, gaussians, pipeline, background, deform=deform)
+         render_time = time.time() - t1
+         
+         render_color = rendering["render"][None]
+@@ -66,12 +67,18 @@ def render_set(model_path, name, iteration, views, gaussians, pipeline, backgrou
+ def render_sets(dataset : ModelParams, iteration : int, pipeline : PipelineParams, save_ims : bool):
+     with torch.no_grad():
+         gaussians = GaussianModel(dataset.sh_degree)
++        gaussians.configure(dataset)
+         scene = Scene(dataset, gaussians, load_iteration=iteration, shuffle=False)
+ 
+         bg_color = [1,1,1] if dataset.white_background else [0, 0, 0]
+         background = torch.tensor(bg_color, dtype=torch.float32, device="cuda")
+ 
+-        render_set(dataset.model_path, "test", scene.loaded_iter, scene.getTestCameras(), gaussians, pipeline, background, save_ims)
++        deform = None
++        if getattr(dataset, 'deform', False):
++            deform = DeformModel(dataset.is_blender, False)
++            deform.use_scale = not getattr(dataset, 'no_deform_scale', False)
++            deform.load_weights(dataset.model_path, scene.loaded_iter)
++        render_set(dataset.model_path, "test", scene.loaded_iter, scene.getTestCameras(), gaussians, pipeline, background, save_ims, deform)
+ 
+ if __name__ == "__main__":
+     # Set up command line argument parser
+diff --git a/gaussian_renderer/__init__.py b/gaussian_renderer/__init__.py
+index 33af8f6..e64dcde 100644
+--- a/gaussian_renderer/__init__.py
++++ b/gaussian_renderer/__init__.py
+@@ -1,3 +1,4 @@
++from utils.general_utils import build_rotation
+ #
+ # Copyright (C) 2023, Inria
+ # GRAPHDECO research group, https://team.inria.fr/graphdeco
+@@ -38,12 +39,55 @@ def get_refl_color(envmap: torch.Tensor, HWK, R, T, normal_map): #RT W2C
+     #rays_d = rays_d.clamp(-1, 1) # avoid numerical error when arccos
+     return sample_cubemap_color(rays_d, envmap)
+ 
++def diffuse_light(coef, normal_map):
++    """coef (9,3): SH of degree 2; normal_map (H,W,3), unit -> (3,H,W), not negative"""
++    x, y, z = normal_map[..., 0], normal_map[..., 1], normal_map[..., 2]
++    basis = torch.stack([0.28209479177387814 * torch.ones_like(x), 0.4886025119029199 * y, 0.4886025119029199 * z,
++                         0.4886025119029199 * x, 1.0925484305920792 * x * y, 1.0925484305920792 * y * z,
++                         0.31539156525252005 * (3 * z * z - 1), 1.0925484305920792 * x * z,
++                         0.5462742152960396 * (x * x - y * y)], dim=-1)
++    return torch.relu(basis @ coef).permute(2, 0, 1)
++
++
++def depth_to_points(depth, HWK):
++    """depth (H,W): z in the camera frame -> points (H,W,3) in the camera frame (x right, y down, z forward)"""
++    H, W, K = HWK
++    j, i = torch.meshgrid(torch.arange(H, device=depth.device, dtype=torch.float32),
++                          torch.arange(W, device=depth.device, dtype=torch.float32))
++    x = (i - float(K[0][2])) / float(K[0][0]) * depth
++    y = (j - float(K[1][2])) / float(K[1][1]) * depth
++    return torch.stack([x, y, depth], dim=-1)
++
++
++def depth_to_normal(depth, alpha, HWK, R, min_alpha=0.95):
++    """Normals of the rendered depth by central differences, in the world frame, facing the camera (as the Gaussians'
++    normals do). R: the camera's stored rotation (camera to world). Returns (H,W,3) and the mask of pixels whose 3x3
++    neighbourhood is covered (alpha > min_alpha), so that the silhouette's depth jumps are left out"""
++    P = depth_to_points(depth, HWK)
++    dx = P[1:-1, 2:] - P[1:-1, :-2]
++    dy = P[2:, 1:-1] - P[:-2, 1:-1]
++    n = torch.cross(dx, dy, dim=-1)
++    n = n / (n.norm(dim=-1, keepdim=True) + 1e-12)
++    away = (n * P[1:-1, 1:-1]).sum(-1, keepdim=True) > 0
++    n = torch.where(away, -n, n) @ R.T
++    out = torch.zeros_like(P)
++    out[1:-1, 1:-1] = n
++    covered = -F.max_pool2d(-alpha[None, None], 3, stride=1, padding=1)[0, 0] > min_alpha
++    covered[0, :] = covered[-1, :] = False
++    covered[:, 0] = covered[:, -1] = False
++    return out, covered
++
++
+ def render_env_map(pc: GaussianModel):
+     env_cood1 = sample_cubemap_color(get_env_rayd1(512,1024), pc.get_envmap)
+     env_cood2 = sample_cubemap_color(get_env_rayd2(512,1024), pc.get_envmap)
+     return {'env_cood1': env_cood1, 'env_cood2': env_cood2}
+ 
+-def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, scaling_modifier = 1.0, initial_stage = False, more_debug_infos = False):
++def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, scaling_modifier = 1.0, initial_stage = False, more_debug_infos = False,
++           deform = None, use_deform = True, need_depth = False):
++    """deform: a DeformModel (Deformable 3D Gaussians); the Gaussians are moved to the camera's time before rasterizing,
++    and the normals (shortest axes) are taken from the moved Gaussians, so they turn with the object while the
++    environment map stays fixed in the world"""
+     """
+     Render the scene. 
+     
+@@ -85,11 +129,20 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor,
+     rasterizer_c3 = diff_gaussian_rasterization_c3.GaussianRasterizer(get_setting(Setting_c3))
+     rasterizer_c7 = diff_gaussian_rasterization_c7.GaussianRasterizer(get_setting(Setting_c7))
+ 
+-    means3D = pc.get_xyz
++    deformed = deform is not None and use_deform
++    d_xyz, d_rotation, d_scaling = 0.0, 0.0, 0.0
++    if deformed:
++        N = pc.get_xyz.shape[0]
++        with torch.set_grad_enabled(not getattr(deform, 'frozen', False)):
++            d_xyz, d_rotation, d_scaling = deform.step(pc.get_xyz.detach(), viewpoint_camera.fid.unsqueeze(0).expand(N, -1))
++    means3D = pc.get_xyz + d_xyz
+     means2D = screenspace_points
+     opacities = pc.get_opacity
+-    scales = pc.get_scaling
+-    rotations = pc.get_rotation
++    if deformed and not deform.use_scale:
++        d_scaling = 0.0
++    scales = pc.get_scaling + d_scaling
++    rotations = pc.get_rotation + d_rotation
++    moved = {"means3D_t": means3D, "rotations_t": rotations} if deformed else {}
+     shs = pc.get_features
+     
+     bg_map_const = bg_color[:,None,None].cuda().expand(3, imH, imW)
+@@ -111,11 +164,28 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor,
+             "render": base_color,
+             "viewspace_points": screenspace_points,
+             "visibility_filter" : _radii > 0,
+-            "radii": _radii}
+-
+-    normals = pc.get_min_axis(viewpoint_camera.camera_center) # x,3
++            "radii": _radii, **moved}
++
++    if getattr(pc, 'oracle_normals', None) is not None:   # true normals, turned with the true rotation
++        th = math.radians(pc.oracle_amplitude * (float(viewpoint_camera.fid) - 0.5))
++        Ry = torch.tensor([[math.cos(th), 0.0, math.sin(th)], [0.0, 1.0, 0.0], [-math.sin(th), 0.0, math.cos(th)]],
++                          device='cuda')
++        ndir = pc.oracle_normals @ Ry.T
++        neg = torch.sum((viewpoint_camera.camera_center[None] - means3D) * ndir, dim=-1) < 0
++        normals = torch.where(neg[:, None], -ndir, ndir)
++    elif deformed:  # pc.get_min_axis on the moved Gaussians
++        min_axis_id = torch.argmin(scales.abs(), dim=-1, keepdim=True)
++        min_axis = torch.zeros_like(scales).scatter(1, min_axis_id, 1)
++        ndir = torch.bmm(build_rotation(rotations), min_axis.unsqueeze(-1)).squeeze(-1)
++        neg = torch.sum((viewpoint_camera.camera_center[None] - means3D) * ndir, dim=-1) < 0
++        normals = torch.where(neg[:, None], -ndir, ndir)
++    else:
++        normals = pc.get_min_axis(viewpoint_camera.camera_center) # x,3
+     refl_ratio = pc.get_refl
+ 
++    additive = getattr(pc, 'shading', 'mix') == 'additive'
++    if additive:   # the seventh channel accumulates the coverage instead of a reflection strength (uniform gloss)
++        refl_ratio = torch.ones_like(refl_ratio)
+     input_ts = torch.cat([torch.zeros_like(normals), normals, refl_ratio], dim=-1)
+     bg_map = torch.cat([bg_map_const, torch.zeros(4,imH,imW, device='cuda')], dim=0)
+     out_ts, _radii = rasterizer_c7(
+@@ -135,9 +205,34 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor,
+ 
+     normal_map = normal_map.permute(1,2,0)
+     normal_map = normal_map / (torch.norm(normal_map, dim=-1, keepdim=True)+1e-6)
+-    refl_color = get_refl_color(pc.get_envmap, viewpoint_camera.HWK, viewpoint_camera.R, viewpoint_camera.T, normal_map)
+-    
+-    final_image = (1-refl_strength) * base_color + refl_strength * refl_color
++    extra = {}
++    if need_depth:   # one more pass: alpha-blended depth and coverage, for the normals of the depth
++        z = (torch.cat([means3D, torch.ones_like(means3D[:, :1])], dim=-1) @ viewpoint_camera.world_view_transform)[:, 2:3]
++        d_ts, _ = rasterizer_c3(
++            means3D = means3D,
++            means2D = means2D,
++            shs = None,
++            colors_precomp = torch.cat([z, torch.ones_like(z), torch.zeros_like(z)], dim=-1),
++            opacities = opacities,
++            scales = scales,
++            rotations = rotations,
++            cov3D_precomp = None,
++            bg_map = torch.zeros(3, imH, imW, device='cuda'))
++        extra_depth = {"alpha_map": d_ts[1], "depth_map": d_ts[0] / d_ts[1].clamp(min=1e-6)}
++    else:
++        extra_depth = {}
++    if additive:
++        rays_d = reflection(sample_camera_rays(viewpoint_camera.HWK, viewpoint_camera.R, viewpoint_camera.T), normal_map)
++        raw = pc.get_envmap(rays_d.reshape(-1, 3)).reshape(imH, imW, 3).permute(2, 0, 1)
++        refl_color = F.softplus(raw + pc.spec_bias)
++        light = diffuse_light(pc.diffuse_light, normal_map)
++        extra = {"albedo_map": base_color, "light_map": light,
++                 "diffuse_part": base_color * light, "reflection_part": refl_strength * refl_color}
++        final_image = extra["diffuse_part"] + extra["reflection_part"]
++        base_color = extra["diffuse_part"]
++    else:
++        refl_color = get_refl_color(pc.get_envmap, viewpoint_camera.HWK, viewpoint_camera.R, viewpoint_camera.T, normal_map)
++        final_image = (1-refl_strength) * base_color + refl_strength * refl_color
+ 
+     results = {
+         "render": final_image,
+@@ -147,7 +242,7 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor,
+         "base_color_map": base_color,
+         "viewspace_points": screenspace_points,
+         "visibility_filter" : _radii > 0,
+-        "radii": _radii
++        "radii": _radii, **moved, **extra, **extra_depth
+     }
+         
+     return results
+diff --git a/scene/cameras.py b/scene/cameras.py
+index cb16a3e..feac3d6 100644
+--- a/scene/cameras.py
++++ b/scene/cameras.py
+@@ -18,7 +18,7 @@ class Camera(nn.Module):
+     def __init__(self, colmap_id, R, T, FoVx, FoVy, image, gt_alpha_mask,
+                  image_name, uid,
+                  trans=np.array([0.0, 0.0, 0.0]), scale=1.0, 
+-                 data_device = "cuda", HWK = None, gt_refl_mask = None
++                 data_device = "cuda", HWK = None, gt_refl_mask = None, fid = 0.0
+                  ):
+         super(Camera, self).__init__()
+ 
+@@ -30,6 +30,7 @@ class Camera(nn.Module):
+         self.FoVy = FoVy
+         self.image_name = image_name
+         self.refl_mask = gt_refl_mask
++        self.fid = torch.tensor([float(fid)], device='cuda')  # time in [0, 1]
+ 
+         try:
+             self.data_device = torch.device(data_device)
+@@ -47,7 +48,9 @@ class Camera(nn.Module):
+             self.image_width = self.original_image.shape[2]
+             self.image_height = self.original_image.shape[1]
+ 
++            self.gt_alpha_mask = None   # the object's coverage (kept for losses pooled over the object)
+             if gt_alpha_mask is not None:
++                self.gt_alpha_mask = gt_alpha_mask.to(self.data_device)
+                 self.original_image *= gt_alpha_mask.to(self.data_device)
+             else:
+                 self.original_image *= torch.ones((1, self.image_height, self.image_width), device=self.data_device)
+diff --git a/scene/dataset_readers.py b/scene/dataset_readers.py
+index 1ea82e0..6113eca 100644
+--- a/scene/dataset_readers.py
++++ b/scene/dataset_readers.py
+@@ -35,6 +35,7 @@ class CameraInfo(NamedTuple):
+     image_name: str
+     width: int
+     height: int
++    fid: float = 0.0
+ 
+ class SceneInfo(NamedTuple):
+     point_cloud: BasicPointCloud
+@@ -261,7 +262,8 @@ def readCamerasFromTransforms(path, transformsfile, white_background, extension=
+ 
+             # For blender datasets, we consider its camera center offset is zero (ideal camera)
+             cam_infos.append(CameraInfo(uid=idx, R=R, T=T, K=K, FovY=FovY, FovX=FovX, image=image,
+-                            image_path=image_path, image_name=image_name, width=image.size[0], height=image.size[1]))
++                            image_path=image_path, image_name=image_name, width=image.size[0], height=image.size[1],
++                            fid=float(frame.get('time', 0.0))))
+             
+     return cam_infos
+ 
+diff --git a/scene/gaussian_model.py b/scene/gaussian_model.py
+index 4b59bba..d0097f4 100644
+--- a/scene/gaussian_model.py
++++ b/scene/gaussian_model.py
+@@ -69,8 +69,21 @@ class GaussianModel:
+         self.init_refl_value = 1e-3
+ 
+         self.env_map = None
++        self.shading = "mix"
++        self.oracle_normals = None  # (N,3) true normals in the object's frame, or None
++        self.oracle_amplitude = 60.0
++        self.diffuse_light = None   # "additive": SH coefficients (9, 3) of the shared diffuse light, looked up by the normal
++        self.spec_bias = -4.0       # "additive": reflection = softplus(cube map + bias), about 0.02 for a zero map
+         self.setup_functions()
+ 
++    def configure(self, dataset):
++        """options of the model that are not parameters (called before loading)"""
++        self.shading = getattr(dataset, 'shading', 'mix')
++        path = getattr(dataset, 'oracle_normals', '')
++        if path:
++            self.oracle_normals = torch.load(path).cuda()
++            self.oracle_amplitude = float(getattr(dataset, 'oracle_amplitude', 60.0))
++
+     def capture(self):
+         return (
+             self.active_sh_degree,
+@@ -246,6 +259,13 @@ class GaussianModel:
+             {'params': self.env_map.parameters(), 'lr': training_args.envmap_cubemap_lr, "name": "env"}
+         ]
+ 
++        if self.shading == "additive":
++            if self.diffuse_light is None:
++                c = torch.zeros(9, 3, device="cuda")
++                c[0] = 1.0 / 0.28209479177387814      # light 1 from every direction
++                self.diffuse_light = nn.Parameter(c.requires_grad_(True))
++            l.append({'params': [self.diffuse_light], 'lr': getattr(training_args, 'dlight_lr', 0.01), "name": "dlight"})
++
+         self.optimizer = torch.optim.Adam(l, lr=0.0, eps=1e-15)
+         ###
+         #self.optimizer.add_param_group({'params': self.mlp.parameters(), 'lr': training_args.mlp_lr, "name": "mlp"})
+@@ -302,6 +322,8 @@ class GaussianModel:
+         if self.env_map is not None:
+             save_path = path.replace('.ply', '.map')
+             torch.save(self.env_map.state_dict(), save_path)
++        if self.diffuse_light is not None:
++            torch.save(self.diffuse_light.data, path.replace('.ply', '.dlight'))
+                 
+ 
+     def reset_opacity0(self):
+@@ -460,6 +482,9 @@ class GaussianModel:
+         if os.path.exists(map_path):
+             self.env_map = CubemapEncoder(output_dim=3, resolution=128).cuda()
+             self.env_map.load_state_dict(torch.load(map_path))
++        dl_path = path.replace('.ply', '.dlight')
++        if os.path.exists(dl_path):
++            self.diffuse_light = nn.Parameter(torch.load(dl_path).cuda().requires_grad_(True))
+ 
+         self._xyz = nn.Parameter(torch.tensor(xyz, dtype=torch.float, device="cuda").requires_grad_(True))
+         self._features_dc = nn.Parameter(torch.tensor(features_dc, dtype=torch.float, device="cuda").transpose(1, 2).contiguous().requires_grad_(True))
+@@ -488,7 +513,7 @@ class GaussianModel:
+     def _prune_optimizer(self, mask):
+         optimizable_tensors = {}
+         for group in self.optimizer.param_groups:
+-            if group["name"] == "mlp" or group["name"] == "env": continue
++            if group["name"] in ("mlp", "env", "dlight"): continue
+             stored_state = self.optimizer.state.get(group['params'][0], None)
+             if stored_state is not None:
+                 stored_state["exp_avg"] = stored_state["exp_avg"][mask]
+@@ -524,7 +549,7 @@ class GaussianModel:
+     def cat_tensors_to_optimizer(self, tensors_dict):
+         optimizable_tensors = {}
+         for group in self.optimizer.param_groups:
+-            if group["name"] == "mlp" or group["name"] == "env": continue
++            if group["name"] in ("mlp", "env", "dlight"): continue
+             assert len(group["params"]) == 1
+             extension_tensor = tensors_dict[group["name"]]
+             stored_state = self.optimizer.state.get(group['params'][0], None)
+diff --git a/train.py b/train.py
+index a37125d..280b804 100644
+--- a/train.py
++++ b/train.py
+@@ -3,10 +3,12 @@ import os
+ import torch
+ from random import randint
+ from utils.loss_utils import l1_loss, ssim
+-from gaussian_renderer import render, render_env_map
++from gaussian_renderer import render, render_env_map, depth_to_normal
+ import sys
+ from scene import Scene, GaussianModel
+-from utils.general_utils import safe_state
++from scene.deform_model import DeformModel
++from functools import partial
++from utils.general_utils import safe_state, build_rotation
+ import uuid
+ import cv2, time
+ import numpy as np
+@@ -33,6 +35,36 @@ densify -> 30k
+ densify_intv in prop -> 100
+ '''
+ 
++def knn_canonical(xyz, k, chunk=4096):
++    """indices (N,k) of the k nearest other Gaussians"""
++    out = []
++    for i in range(0, xyz.shape[0], chunk):
++        d = torch.cdist(xyz[i:i + chunk], xyz)
++        d[torch.arange(d.shape[0]), torch.arange(i, i + d.shape[0])] = float('inf')   # not itself
++        out.append(d.topk(k, dim=1, largest=False).indices)
++    return torch.cat(out)
++
++
++def rigidity_loss(gaussians, render_pkg, nbr, opt):
++    """Local rigidity loss of Dynamic 3D Gaussians (Luiten et al. 2024), between the canonical space and the camera's
++    time instead of between consecutive times: the rotation of each Gaussian, R_i = R(q_i,t) R(q_i,canonical)^T, has to
++    carry the canonical offsets to its k neighbours onto their offsets at time t. The canonical side is detached: the
++    loss ties the deformation's rotation output to its position output"""
++    N = nbr.shape[0]
++    sel = torch.randperm(N, device='cuda')[:opt.rigid_samples]
++    j = nbr[sel]                                              # S,k
++    xc = gaussians.get_xyz.detach()
++    xt = render_pkg["means3D_t"]
++    off_c = xc[j] - xc[sel][:, None]                          # S,k,3
++    off_t = xt[j] - xt[sel][:, None]
++    Rc = build_rotation(gaussians.get_rotation.detach()[sel])
++    Rt = build_rotation(render_pkg["rotations_t"][sel])       # build_rotation normalizes
++    Rrel = Rt @ Rc.transpose(1, 2)
++    pred = torch.einsum('sab,skb->ska', Rrel, off_c)
++    w = torch.exp(-opt.rigid_weight * (off_c ** 2).sum(-1))
++    return (w * torch.sqrt(((off_t - pred) ** 2).sum(-1) + 1e-20)).mean()
++
++
+ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoint_iterations, checkpoint, debug_from):
+     first_iter = 0
+     tb_writer = prepare_output_and_logger(dataset)
+@@ -55,11 +87,58 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
+         REFL_MSK_LOSS_W = 0.4
+ 
+     gaussians = GaussianModel(dataset.sh_degree)
+-    scene = Scene(dataset, gaussians) # init all parameters(pos,scale,rot...) from pcds
++    gaussians.configure(dataset)
++    if opt.finetune_from > 0:
++        scene = Scene(dataset, gaussians, load_iteration=opt.finetune_from)
++        gaussians.spatial_lr_scale = scene.cameras_extent   # load_ply leaves it at 0 (no position updates)
++        if opt.appearance_only:
++            gaussians.active_sh_degree = 0
++            gaussians._features_rest.data.zero_()   # so that the saved model is the trained one at any SH degree
++            if opt.reinit_appearance:
++                op = gaussians.get_opacity.flatten() > 0.5
++                grey = (0.28209479177387814 * gaussians._features_dc.data[op] + 0.5).clamp(min=0).median().item()
++                gaussians._features_dc.data.fill_((grey - 0.5) / 0.28209479177387814)
++                for p in gaussians.get_envmap.parameters():
++                    p.data.zero_()
++                gaussians.diffuse_light = None
++                print('appearance re-initialised: colours {:.3f}, cube map zero'.format(grey))
++            if opt.refl_floor > 0:
++                r = torch.sigmoid(gaussians._refl_strength.data).clamp(min=opt.refl_floor, max=1 - 1e-4)
++                gaussians._refl_strength.data = torch.log(r / (1 - r))
++        first_iter = opt.finetune_from
++    else:
++        scene = Scene(dataset, gaussians) # init all parameters(pos,scale,rot...) from pcds
+     gaussians.training_setup(opt)
++    vdp = None
++    if opt.lambda_vdp > 0:
++        sys.path.insert(0, opt.vdp_code)
++        from vdp_loss import VDPLoss
++        vdp = VDPLoss().cuda()
++    deform = None
++    if dataset.deform:
++        deform = DeformModel(dataset.is_blender, False)
++        deform.use_scale = not dataset.no_deform_scale
++        if opt.deform_lr_max_steps <= 0:
++            opt.deform_lr_max_steps = opt.iterations + opt.longer_prop_iter
++        deform.train_setting(opt)
++        print('deformation from iteration {} (is_blender {}, lr decay over {} iterations)'.format(
++            opt.warm_up, dataset.is_blender, opt.deform_lr_max_steps))
++        if opt.finetune_from > 0:
++            deform.load_weights(dataset.model_path, opt.finetune_from)
++            deform.frozen = opt.appearance_only
++            print('fine-tuning from iteration {}'.format(opt.finetune_from))
+     if checkpoint:
+         (model_params, first_iter) = torch.load(checkpoint)
+         gaussians.restore(model_params, opt)
++        if deform is not None:
++            d = torch.load(checkpoint.replace("chkpnt", "chkpnt_deform"))
++            deform.deform.load_state_dict(d["net"])
++            deform.optimizer.load_state_dict(d["optimizer"])
++        # capture() leaves the environment map out: take it from the model saved at the same iteration
++        env_path = os.path.join(os.path.dirname(checkpoint), "point_cloud", "iteration_{}".format(first_iter), "point_cloud.map")
++        gaussians.get_envmap.load_state_dict(torch.load(env_path))
++        print("restored iteration {} (environment map from {})".format(first_iter, env_path))
++    nbr = None   # neighbours for the rigidity loss; rebuilt when the Gaussians change
+ 
+     bg_color = [1, 1, 1] if dataset.white_background else [0, 0, 0]
+     background = torch.tensor(bg_color, dtype=torch.float32, device="cuda")
+@@ -96,9 +175,14 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
+         iter_start.record()
+ 
+         gaussians.update_learning_rate(iteration)
++        if opt.appearance_only:
++            for group in gaussians.optimizer.param_groups:
++                if group["name"] in ("xyz", "scaling", "rotation", "opacity", "f_rest") or (
++                        group["name"] == "refl" and gaussians.shading == "additive"):
++                    group["lr"] = 0.0
+ 
+         # Every 1000 its we increase the levels of SH up to a maximum degree
+-        if iteration > FR_OPTIM_FROM_ITER and iteration % 1000 == 0:
++        if iteration > FR_OPTIM_FROM_ITER and iteration % 1000 == 0 and not opt.appearance_only:
+             gaussians.oneupSHdegree()
+         if iteration > INIT_UNITIL_ITER:
+             initial_stage = False
+@@ -108,10 +192,13 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
+             viewpoint_stack = scene.getTrainCameras().copy()
+         viewpoint_cam = viewpoint_stack.pop(randint(0, len(viewpoint_stack)-1))
+ 
++        use_normal_loss = opt.lambda_normal > 0 and not initial_stage and iteration > opt.normal_from_iter
+         # Render
+         if (iteration - 1) == debug_from:
+             pipe.debug = True
+-        render_pkg = render(viewpoint_cam, gaussians, pipe, background, initial_stage=initial_stage)
++        render_pkg = render(viewpoint_cam, gaussians, pipe, background, initial_stage=initial_stage,
++                            deform=deform, use_deform=iteration > opt.warm_up,
++                            need_depth=use_normal_loss)
+         image, viewspace_point_tensor, visibility_filter, radii = render_pkg["render"], render_pkg["viewspace_points"], render_pkg["visibility_filter"], render_pkg["radii"]
+ 
+         # GT
+@@ -130,6 +217,26 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
+             refl_msk_loss = refls[get_outside_msk()].mean()
+             loss += REFL_MSK_LOSS_W * refl_msk_loss
+ 
++        L_flat = L_rigid = L_vdp = L_normal = torch.zeros((), device='cuda')
++        if use_normal_loss:
++            n_depth, covered = depth_to_normal(render_pkg["depth_map"], render_pkg["alpha_map"], viewpoint_cam.HWK, viewpoint_cam.R)
++            cos = (render_pkg["normal_map"].permute(1, 2, 0) * n_depth).sum(-1)
++            L_normal = (1.0 - cos)[covered].mean()
++            loss = loss + opt.lambda_normal * L_normal
++        if vdp is not None and iteration > opt.vdp_from_iter:
++            m = viewpoint_cam.gt_alpha_mask
++            L_vdp = vdp(image[None], gt_image[None], None if m is None else m.cuda()[None])
++            loss = loss + opt.lambda_vdp * L_vdp
++        if opt.lambda_flat > 0 and iteration > opt.flat_from_iter:
++            L_flat = gaussians.get_scaling.min(dim=1).values.mean()
++            loss = loss + opt.lambda_flat * L_flat
++        if opt.lambda_rigid > 0 and "means3D_t" in render_pkg:
++            if nbr is None or nbr.shape[0] != gaussians.get_xyz.shape[0] or iteration % 500 == 0:
++                with torch.no_grad():
++                    nbr = knn_canonical(gaussians.get_xyz, opt.rigid_k)
++            L_rigid = rigidity_loss(gaussians, render_pkg, nbr, opt)
++            loss = loss + opt.lambda_rigid * L_rigid
++
+         loss.backward()
+ 
+         iter_end.record()
+@@ -140,14 +247,22 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
+             if iteration % 10 == 0:
+                 progress_bar.set_postfix({"Loss": f"{ema_loss_for_log:.{7}f}"})
+                 progress_bar.update(10)
++            if iteration % 1000 == 0:
++                s = gaussians.get_scaling.sort(dim=1).values
++                print("\n[ITER {}] N {} L1 {:.5f} flat {:.5f} rigid {:.5f} vdp {:.4f} normal {:.4f} min/mid size {:.3f}".format(
++                    iteration, s.shape[0], Ll1.item(), L_flat.item(), L_rigid.item(), L_vdp.item(), L_normal.item(),
++                    (s[:, 0] / s[:, 1]).median().item()))
+             if iteration == TOT_ITER:
+                 progress_bar.close()
+ 
+             # Log and save
+-            training_report(tb_writer, iteration, Ll1, loss, l1_loss, iter_start.elapsed_time(iter_end), testing_iterations, scene, render, (pipe, background))
++            training_report(tb_writer, iteration, Ll1, loss, l1_loss, iter_start.elapsed_time(iter_end), testing_iterations, scene,
++                            partial(render, deform=deform, use_deform=iteration > opt.warm_up), (pipe, background))
+             if (iteration in saving_iterations or iteration == TOT_ITER-1):
+                 print("\n[ITER {}] Saving Gaussians".format(iteration))
+                 scene.save(iteration)
++                if deform is not None:
++                    deform.save_weights(scene.model_path, iteration)
+ 
+             # Densification
+             if iteration < DENSIFY_UNTIL_ITER:
+@@ -194,10 +309,23 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
+             if iteration < TOT_ITER:
+                 gaussians.optimizer.step()
+                 gaussians.optimizer.zero_grad(set_to_none = True)
+-
+-            if (iteration in checkpoint_iterations):
++                if opt.appearance_only and iteration % 1000 == 0 and iteration <= opt.dist_color_until:
++                    gaussians.dist_color()
++                if deform is not None and not opt.appearance_only:  # as in Deformable 3D Gaussians: stepped every iteration (no gradient before the warm-up)
++                    deform.optimizer.step()
++                    deform.optimizer.zero_grad()
++                    deform.update_learning_rate(iteration)
++
++            if (iteration in checkpoint_iterations) or iteration == opt.stop_at:
+                 print("\n[ITER {}] Saving Checkpoint".format(iteration))
+                 torch.save((gaussians.capture(), iteration), scene.model_path + "/chkpnt" + str(iteration) + ".pth")
++                if deform is not None:
++                    torch.save({"net": deform.deform.state_dict(), "optimizer": deform.optimizer.state_dict()},
++                               scene.model_path + "/chkpnt_deform" + str(iteration) + ".pth")
++            # (the model for evaluation is the one of --save_iterations, written before this iteration's opacity reset)
++            if iteration == opt.stop_at:
++                print("\n[ITER {}] Stopping (--stop_at)".format(iteration))
++                break
+         iteration += 1
+ 
+ def prepare_output_and_logger(args):    
+diff --git a/utils/camera_utils.py b/utils/camera_utils.py
+index 2c1a185..8813145 100644
+--- a/utils/camera_utils.py
++++ b/utils/camera_utils.py
+@@ -51,6 +51,14 @@ def loadCam(args, id, cam_info, resolution_scale):
+ 
+     if resized_image_rgb.shape[1] == 4:
+         loaded_mask = resized_image_rgb[3:4, ...]
++    coverage = loaded_mask
++    if loaded_mask is None and str(cam_info.image_path).lower().endswith('.png'):
++        # the Blender reader composites RGBA onto the background: read the coverage again for losses pooled over the
++        # object (not passed as gt_alpha_mask, which would multiply the composited image by it once more)
++        from PIL import Image
++        src = Image.open(cam_info.image_path)
++        if src.mode == 'RGBA':
++            coverage = PILtoTorch(src, resolution)[3:4, ...]
+ 
+     refl_path = os.path.join(
+         os.path.dirname(os.path.dirname(cam_info.image_path)), 'image_msk')
+@@ -62,11 +70,14 @@ def loadCam(args, id, cam_info, resolution_scale):
+         refl_msk = torch.tensor(refl_msk).permute(2,0,1).float()
+     else: refl_msk = None
+ 
+-    return Camera(colmap_id=cam_info.uid, R=cam_info.R, T=cam_info.T, 
++    cam = Camera(colmap_id=cam_info.uid, R=cam_info.R, T=cam_info.T, 
+                   FoVx=cam_info.FovX, FoVy=cam_info.FovY, 
+                   image=gt_image, gt_alpha_mask=loaded_mask,
+                   image_name=cam_info.image_name, uid=id, 
+-                  data_device=args.data_device, HWK=HWK, gt_refl_mask=refl_msk)
++                  data_device=args.data_device, HWK=HWK, gt_refl_mask=refl_msk,
++                  fid=getattr(cam_info, 'fid', 0.0))
++    cam.gt_alpha_mask = None if coverage is None else coverage.to(cam.data_device)
++    return cam
+ 
+ def cameraList_from_camInfos(cam_infos, resolution_scale, args):
+     camera_list = []
+diff --git a/utils/general_utils.py b/utils/general_utils.py
+index 876fc50..3ed3d7f 100644
+--- a/utils/general_utils.py
++++ b/utils/general_utils.py
+@@ -14,7 +14,7 @@ import sys
+ from datetime import datetime
+ import numpy as np
+ import random
+-import open3d as o3d
++# import open3d as o3d  (local change: imported lazily in the function that uses it)
+ 
+ def inverse_sigmoid(x):
+     return torch.log(x/(1-x))
+@@ -150,6 +150,7 @@ def get_pencoding_len(dim, order):
+ 
+ def write2ply_norgb(pts, save_path):
+   rgbs = np.ones_like(pts)
++  import open3d as o3d
+   pcd = o3d.geometry.PointCloud()
+   pcd.points = o3d.utility.Vector3dVector(pts)
+   pcd.colors = o3d.utility.Vector3dVector(rgbs)

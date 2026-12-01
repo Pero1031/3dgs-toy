@@ -36,6 +36,7 @@ pose per time with the shading field.*
 
 Notes: [translucency in motion](docs/trans_motion.md), the [problems found and what is still open](docs/problems.md),
 and a [survey of dynamic Gaussian splatting](docs/4dgs_literature.md) (motion, appearance under motion, video quality).
+Official code, trained models and tools are kept [outside the repository](docs/outside_the_repo.md).
 
 ## Implementation
 
