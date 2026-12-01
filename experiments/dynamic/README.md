@@ -23,8 +23,8 @@ The table is the whole story. Findings are numbered 1–17 across the page, in t
 | [Tracking](#addition-error-free-2d-tracking-and-revisiting-time-ordered-training), 13–15 | How much would a perfect 2D point tracker help? | Little: sliding goes 0.74 → 0.51. Training in time order, as the original paper does, was the main reason the trajectory representation did badly (19.3 → 24.3 dB without it) |
 | [Antialiasing](#addition-antialiased-ground-truth-images), 16–17 | Do aliased ground-truth images change the conclusions? | PSNR rises by 2.6 dB; the motion accuracy does not change |
 
-The same deformation field on a standard benchmark (D-NeRF `jumpingjacks`, 34.7 dB) is in the
-[top-level README](../../README.md#d-nerf-jumpingjacks).
+The same deformation field on a standard benchmark (D-NeRF `jumpingjacks`, 34.7 dB) is
+[at the end](#d-nerf-jumpingjacks).
 
 ## Evaluation (`motion_eval.py`)
 
@@ -43,8 +43,8 @@ radius; for the cube, a translation). For Gaussians near a surface, the position
 
 ## Results
 
-Training settings are the same as in the "dynamic" section of the top-level README (256 px, 100 training
-frames with one view per time step, 20 test frames at times not in the training set).
+Training settings: 256 px, 100 training frames with one view per time step, 20 test frames at times not in the
+training set.
 Numbers are in `motion_toy.json` / `motion_orbit.json`. The ratio is for Δ=0.1 (one tenth of the whole duration).
 One training run each (seed 0).
 
@@ -248,7 +248,8 @@ Only the deformation field was retrained on data rendered with 4×4 rays per pix
     floaters) rest on the motion evaluation, so they are believed to hold as they are. Only the deformation
     field was re-measured, though.
 17. **How much of the 2.6 dB is due to scoring was not measured.** In the static scene, 4.7 dB of a 7.5 dB gain
-    was "the same model re-scored against antialiased ground truth" (see the top-level README).
+    was "the same model re-scored against antialiased ground truth": the rasterizer's 0.3 px² filter cannot draw
+    the staircase edges of one-ray-per-pixel images.
     The static scene reaches 37.9 dB on antialiased data, so a gap of about 10 dB to the dynamic scene remains.
     That gap comes from the motion representation and the one-view-per-time-step condition, and the quality
     of the ground-truth images does not close it.
@@ -259,3 +260,25 @@ Only the deformation field was retrained on data rendered with 4×4 rays per pix
 - Trajectory: the remaining floaters (0.41) and the gap in the cube ratio. Combine "build the shape from all times, then track in time order"
 - Deformation field: how the remaining tangential sliding changes with the fineness of the pattern, and with a method that carries motion on control points (SC-GS)
 - How things break when the ratio between camera speed and object speed changes (monocular ambiguity)
+
+## D-NeRF `jumpingjacks`
+
+A check that the implementation works on a benchmark, not a reproduction of published numbers: one scene at half
+resolution (400 px), deformation field, 200 training frames, 20 test frames at unseen times.
+
+| Iterations | Test PSNR / SSIM | At t = 0 and 1 (arms raised) | Gaussians | Time |
+|---|---|---|---|---|
+| 7,000 | 29.7 dB / 0.973 | 22.0 / 19.2 dB | 30,133 | 35 min |
+| 20,000 | 34.7 dB / 0.987 | 29.3 / 28.3 dB | 55,824 | 141 min |
+
+At 7,000 iterations the deformation MLP's learning rate decays before the arms have moved. The canonical arms become
+a haze, and Gaussians are shrunk away per time step instead of being moved. At 20,000 iterations they are moved. The
+hands, thinnest and fastest, are still broken.
+
+```bash
+.venv/Scripts/python train_dynamic.py --datadir data/dnerf/data/jumpingjacks --expname dnerf_jj --half-res --iters 20000 --warm-up 600 --densify-until 10000
+```
+
+![D-NeRF jumpingjacks: ground truth, render, and the canonical Gaussians](figures/dnerf_jumpingjacks.png)
+
+*Test views at unseen times. Bottom row: the canonical Gaussians before deformation.*
