@@ -3,4 +3,5 @@ bunny__sss_d80__sweep180__back: 30 test frames, 6.2 degrees per step
                              r(1)  best f  r(best)   r(0)   best f per frame pair: 10 / 50 / 90%
   truth                     0.775    0.95    0.779  0.402   0.80 / 0.95 / 1.00
   free                      0.617    0.75    0.653  0.479   0.55 / 0.70 / 0.90
+  free+S                    0.644    0.85    0.664  0.478   0.55 / 0.75 / 0.95
   oracle+S                  0.841    0.90    0.855  0.419   0.89 / 0.90 / 0.95

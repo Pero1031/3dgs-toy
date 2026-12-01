@@ -1,5 +1,5 @@
 diff --git a/arguments/__init__.py b/arguments/__init__.py
-index beecf64..db0c016 100644
+index beecf64..e878570 100644
 --- a/arguments/__init__.py
 +++ b/arguments/__init__.py
 @@ -60,6 +60,9 @@ class ModelParams(ParamGroup):
@@ -12,8 +12,19 @@ index beecf64..db0c016 100644
          super().__init__(parser, "Loading Parameters", sentinel)
  
      def extract(self, args):
+@@ -80,6 +83,10 @@ class OptimizationParams(ParamGroup):
+     def __init__(self, parser):
+         self.iterations = 40_000
+         self.warm_up = 3_000
++        self.lambda_rigid = 0.0        # local rigidity loss of Dynamic 3D Gaussians (theirs: 4)
++        self.rigid_k = 20              # its neighbours (nearest in the canonical space)
++        self.rigid_weight = 2000.0     # its weights exp(-rigid_weight d^2)
++        self.rigid_samples = 8192      # Gaussians it is evaluated on per iteration
+         self.position_lr_init = 0.00016
+         self.position_lr_final = 0.0000016
+         self.position_lr_delay_mult = 0.01
 diff --git a/gaussian_renderer/__init__.py b/gaussian_renderer/__init__.py
-index 27da037..217fb93 100644
+index 27da037..f0694a7 100644
 --- a/gaussian_renderer/__init__.py
 +++ b/gaussian_renderer/__init__.py
 @@ -92,7 +92,21 @@ def render(viewpoint_camera, pc: GaussianModel, pipe, bg_color: torch.Tensor, d_
@@ -48,6 +59,14 @@ index 27da037..217fb93 100644
  
      # Rasterize visible Gaussians to image, obtain their radii (on screen).
      rendered_image, radii, depth = rasterizer(
+@@ -123,4 +135,6 @@ def render(viewpoint_camera, pc: GaussianModel, pipe, bg_color: torch.Tensor, d_
+             "viewspace_points_densify": screenspace_points_densify,
+             "visibility_filter": radii > 0,
+             "radii": radii,
+-            "depth": depth}
++            "depth": depth,
++            "means3D_t": means3D,
++            "rotations_t": rotations}
 diff --git a/render.py b/render.py
 index 7996030..5e9df17 100644
 --- a/render.py
@@ -156,10 +175,43 @@ index dedabad..8d20463 100644
      def update_learning_rate(self, iteration):
          for param_group in self.optimizer.param_groups:
 diff --git a/train.py b/train.py
-index bc9b03f..2af5157 100644
+index bc9b03f..77334cf 100644
 --- a/train.py
 +++ b/train.py
-@@ -35,10 +35,12 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations):
+@@ -31,14 +31,45 @@ except ImportError:
+     TENSORBOARD_FOUND = False
+ 
+ 
++def knn_canonical(xyz, k, chunk=4096):
++    """indices (N,k) of the k nearest other Gaussians"""
++    out = []
++    for i in range(0, xyz.shape[0], chunk):
++        d = torch.cdist(xyz[i:i + chunk], xyz)
++        d[torch.arange(d.shape[0]), torch.arange(i, i + d.shape[0])] = float('inf')   # not itself
++        out.append(d.topk(k, dim=1, largest=False).indices)
++    return torch.cat(out)
++
++
++def rigidity_loss(gaussians, render_pkg, nbr, opt):
++    """--lambda_rigid: local rigidity loss of Dynamic 3D Gaussians (Luiten et al. 2024), between the canonical space
++    and the camera's time: the rotation of each Gaussian, R_i = R(q_i,t) R(q_i,canonical)^T, has to carry the canonical
++    offsets to its k neighbours onto their offsets at time t. The canonical side is detached"""
++    from utils.general_utils import build_rotation
++    sel = torch.randperm(nbr.shape[0], device='cuda')[:opt.rigid_samples]
++    j = nbr[sel]
++    xc = gaussians.get_xyz.detach()
++    xt = render_pkg["means3D_t"]
++    off_c = xc[j] - xc[sel][:, None]
++    off_t = xt[j] - xt[sel][:, None]
++    Rc = build_rotation(gaussians.get_rotation.detach()[sel])
++    Rt = build_rotation(render_pkg["rotations_t"][sel])
++    pred = torch.einsum('sab,skb->ska', Rt @ Rc.transpose(1, 2), off_c)
++    w = torch.exp(-opt.rigid_weight * (off_c ** 2).sum(-1))
++    return (w * torch.sqrt(((off_t - pred) ** 2).sum(-1) + 1e-20)).mean()
++
++
+ def training(dataset, opt, pipe, testing_iterations, saving_iterations):
++    nbr = None   # neighbours for the rigidity loss; rebuilt when the Gaussians change
      tb_writer = prepare_output_and_logger(dataset)
      gaussians = GaussianModel(dataset.sh_degree)
      deform = DeformModel(dataset.is_blender, dataset.is_6dof)
@@ -172,7 +224,7 @@ index bc9b03f..2af5157 100644
  
      bg_color = [1, 1, 1] if dataset.white_background else [0, 0, 0]
      background = torch.tensor(bg_color, dtype=torch.float32, device="cuda")
-@@ -87,7 +89,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations):
+@@ -87,7 +118,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations):
              viewpoint_cam.load2device()
          fid = viewpoint_cam.fid
  
@@ -181,7 +233,23 @@ index bc9b03f..2af5157 100644
              d_xyz, d_rotation, d_scaling = 0.0, 0.0, 0.0
          else:
              N = gaussians.get_xyz.shape[0]
-@@ -161,6 +163,11 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations):
+@@ -106,6 +137,15 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations):
+         gt_image = viewpoint_cam.original_image.cuda()
+         Ll1 = l1_loss(image, gt_image)
+         loss = (1.0 - opt.lambda_dssim) * Ll1 + opt.lambda_dssim * (1.0 - ssim(image, gt_image))
++        L_rigid = torch.zeros((), device="cuda")
++        if opt.lambda_rigid > 0 and torch.is_tensor(d_xyz):
++            if nbr is None or nbr.shape[0] != gaussians.get_xyz.shape[0] or iteration % 500 == 0:
++                with torch.no_grad():
++                    nbr = knn_canonical(gaussians.get_xyz, opt.rigid_k)
++            L_rigid = rigidity_loss(gaussians, render_pkg_re, nbr, opt)
++            loss = loss + opt.lambda_rigid * L_rigid
++        if iteration % 1000 == 0:
++            print("[ITER {}] N {} L1 {:.5f} rigid {:.5f}".format(iteration, gaussians.get_xyz.shape[0], Ll1.item(), L_rigid.item()))
+         loss.backward()
+ 
+         iter_end.record()
+@@ -161,6 +201,11 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations):
                  gaussians.optimizer.zero_grad(set_to_none=True)
                  deform.optimizer.zero_grad()
                  deform.update_learning_rate(iteration)

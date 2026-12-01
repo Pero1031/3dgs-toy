@@ -20,9 +20,12 @@ Does a deformation-field 4DGS keep the look of a translucent object that moves? 
    world normal), S a small MLP. With the true motion given, the look and the motion of the bumps both come closer to
    the truth than the free 4DGS. For a translucent object the normal alone is not enough (it makes the object look
    opaque); the position is needed.
-5. **Open.** Whether the motion comes out right when it is learned together with S. The nearest existing method
-   (LumiMotion, CVPR 2026) reports that on textureless surfaces a change of shading can be explained by colour or by
-   motion.
+5. **Learning the motion together with the shading does not work.** With S and a learned deformation the Gaussians
+   still turn by 36–44°; a local-rigidity loss makes them turn less (26–30° at 20,000 iterations, stopped). The
+   literature agrees: no method read learns free motion and shading together; rigid objects are solved with one pose
+   per frame, estimated sequentially ([`4dgs_literature.md`](4dgs_literature.md)).
+6. **The usual metrics miss it or point the wrong way.** On a pair with about the same per-frame error, LPIPS and
+   t-LPIPS prefer the reconstruction whose detail swims; the flow error (tOF) and a visible-difference metric notice.
 
 ## Setup
 
@@ -138,6 +141,7 @@ Changes to the official code are in
 - `--oracle_amplitude A`: the deformation is replaced by the true turn, A (t − 0.5) degrees about +y, from the first
   iteration (no warm-up, as nothing about the motion is learned).
 - `--no_deform_scale`: the deformation's size output is ignored.
+- `--lambda_rigid`: the local-rigidity loss of Dynamic 3D Gaussians (used in the next section).
 
 | translucent, 180°, 40,000 iterations | contrast | dark 10% | sharpness | change | detail: best f per pair | detail: r(1) |
 |---|---|---|---|---|---|---|
@@ -152,14 +156,59 @@ r(1) above the truth's is probably the truth's render noise, which the reconstru
 *Columns: truth, 4DGS, true motion + S(x, n). Video:
 [`oracle_sf_sweep180.gif`](../experiments/trans_motion/results/oracle_sf_sweep180.gif).*
 
+### Learned motion + S(x, n), and a local-rigidity loss
+
+| translucent, 180° | positions turn (truth 90°) | orientations | change | detail: best f per pair | detail: r(1) |
+|---|---|---|---|---|---|
+| 4DGS (fixed colour), 40k | 36–41° | ≤ 3° | 5.2% | 0.55–0.90 | 0.62 |
+| + S(x, n), 40k | 36–44° | 2–13° | 5.0% | 0.55–0.95 | 0.64 |
+| + S(x, n) + local rigidity, 7k | 12–16° | 11° | 13.0% | | |
+| + S(x, n) + local rigidity, 20k (stopped) | 26–30° | 17° | 5.7% | | |
+| true motion + S(x, n), 40k | 90° (given) | | 3.6% | 0.89–0.95 | 0.84 |
+
+The local-rigidity loss is that of Dynamic 3D Gaussians (`--lambda_rigid 4`, 20 neighbours, weights exp(−2000 d²),
+8,192 Gaussians per iteration), between the canonical space and the frame's time. It does what it says (positions
+and orientations turn together) but in the direction of less motion: a solution that hardly moves satisfies it.
+
+The representation of the shading is sufficient; what is missing is a pull towards the right motion. Likely causes
+(not verified directly): the 3,000 static iterations build a canonical shape that is the average of all poses, and
+the photometric loss only reaches as far as a Gaussian's footprint (3% of the object's width) while a turn of 90°
+moves a point by the object's width.
+
+## 5. Which metrics notice ([`video_metrics.py`](../experiments/trans_motion/video_metrics.py))
+
+A pair with about the same per-frame error and different motion: A, the 4DGS at 40,000 iterations (detail swims);
+B, true motion + S(x, n) at 7,000 iterations (still blurred, motion right).
+
+| Metric | Kind | A | B | Noise only | Notices? |
+|---|---|---|---|---|---|
+| change | per frame | 0.052 | 0.045 | 0.025 | about equal |
+| LPIPS (AlexNet) | per frame | 0.039 | 0.050 | 0.002 | wrong way |
+| visible difference, JOD (higher is better) | per frame | 7.54 | 8.34 | 9.28 | yes |
+| error of the frame-to-frame change | temporal | 0.46 | 0.35 | 0.23 | a little |
+| t-LPIPS | temporal | 0.0033 | 0.0045 | 0.0006 | wrong way |
+| tOF, px (Farnebäck) | temporal | 1.34 | 0.64 | 0.20 | yes, 2.1× |
+| warp error along the video's own flow (truth 0.056) | temporal, no reference | 0.045 | 0.050 | 0.056 | blind |
+| warp error along the true correspondences (truth 0.061) | temporal | 0.069 | 0.059 | 0.061 | yes |
+| detail r(1) (truth 0.78) | temporal | 0.62 | 0.92 | 0.77 | yes |
+
+LPIPS and t-LPIPS reward sharpness and so prefer A. The self-consistency along an estimated flow follows the swimming
+pattern and rates A as more consistent than the truth. tOF needs only the truth's video, not the geometry.
+
+Caveats: one pair, one material; Farnebäck flow instead of RAFT; VMAF, the video pathway of ColorVideoVDP and FLIP
+are not installed; a test step is 6.2°, coarser than video metrics assume. Which of these agree with observers is
+not known.
+
 ## Limits
 
 - One method (Deformable 3D Gaussians), one shape, one motion (a rigid turn), two materials, one test camera.
 - The 60° and 180° runs differ in the size setting.
-- The shading field was run on the translucent object only, and with the motion given.
+- The shading field was run on the translucent object only.
 - No observer data yet; the measures are image statistics.
 
 ## Literature
+
+Full survey: [`4dgs_literature.md`](4dgs_literature.md).
 
 - Yang et al., *Deformable 3D Gaussians*, CVPR 2024: the baseline.
 - Kaleta et al., *LumiMotion*, CVPR 2026 ([arXiv 2604.10994](https://arxiv.org/abs/2604.10994)): dynamic 2DGS with a
@@ -182,11 +231,12 @@ python experiments/trans_motion/painted_trans.py bunny__sss_d0__sweep180__back b
 python experiments/trans_motion/shading_field.py bunny__sss_d0__sweep180__back bunny__sss_d80__sweep180__back
 
 # training: official Deformable 3D Gaussians with patches/deformable3dgs.patch applied
-python train.py -s <data> -m output/<name> --eval --is_blender --no_deform_scale [--shading_field] [--oracle_amplitude 180]
+python train.py -s <data> -m output/<name> --eval --is_blender --no_deform_scale [--shading_field] [--oracle_amplitude 180] [--lambda_rigid 4]
 python render.py -m output/<name> --iteration 40000 --skip_train --mode render
 
 # measures (CPU)
 python experiments/trans_motion/recon_cues.py <opaque data> "4DGS=<renders dir>" -- <translucent data> "4DGS=<renders dir>"
 python experiments/trans_motion/detail_motion.py <data> "4DGS=<renders dir>" [--gap N]
+python experiments/trans_motion/video_metrics.py <data> "4DGS=<renders dir>" ...
 python experiments/gloss_motion/deform_rotation.py <model dir> 40000 --code <official code> --amplitude 180
 ```
