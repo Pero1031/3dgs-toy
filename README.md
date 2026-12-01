@@ -5,7 +5,14 @@
 differentiated by autograd.
 
 On top of it are controlled experiments with known ground truth. Each one finds where Gaussian splatting fails,
-tests the cause, and where possible tries a fix. Everything runs on one 8 GB GPU.
+tests the cause, and where possible tries a fix. Everything runs on one 8 GB GPU. A thread runs through the results:
+image metrics such as PSNR and LPIPS miss failures a person would see, such as wrong motion, wrong colour and
+shading that swims over a turning object.
+
+![Truth, 4DGS-DR, 4DGS-DR with pinned motion and normals](experiments/gloss_motion/results/bunny_tex_r0.05.gif)
+
+*Gloss in motion, fixed test view over time. Left to right: truth, 4DGS-DR as it was, with fixed sizes, flatness and
+local rigidity.*
 
 | Experiment | Result |
 |---|---|
@@ -21,11 +28,6 @@ tests the cause, and where possible tries a fix. Everything runs on one 8 GB GPU
 [A gold statue against a diffuse one](experiments/gloss/README.md) and a
 [literature survey of glossy 3DGS methods](experiments/gloss/reports/glossy_3dgs_literature_survey.md) are the
 starting point of the gloss experiments.
-
-![Truth, 4DGS-DR, 4DGS-DR with pinned motion and normals](experiments/gloss_motion/results/bunny_tex_r0.05.gif)
-
-*Gloss in motion, fixed test view over time. Left to right: truth, 4DGS-DR as it was, with fixed sizes, flatness and
-local rigidity.*
 
 ![Truth, 4DGS, true motion with a shading fixed in the world](experiments/trans_motion/results/oracle_sf_sweep180.gif)
 
