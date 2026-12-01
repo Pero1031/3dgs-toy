@@ -6,3 +6,10 @@ truth, other noise seed         0.025     0.0020       9.28      0.229     0.000
 4DGS + S                        0.050     0.0395       7.63      0.442     0.0030      1.295     0.0450     0.0677      0.644  0.55-0.95
 true motion + S, 7k             0.045     0.0502       8.34      0.346     0.0045      0.639     0.0495     0.0590      0.917  0.85-1.00
 true motion + S, 40k            0.036     0.0118       8.51      0.314     0.0024      0.777     0.0534     0.0591      0.841  0.89-0.95
+
+VMAF v0.6.1 (ffmpeg 7.1 libvmaf, frames upscaled 4x bicubic to 1024 px), mean / min over the frames:
+  truth, other noise seed   94.41 / 89.62
+  4DGS                      47.82 / 30.51
+  4DGS + S                  50.66 / 40.47
+  true motion + S, 7k       57.22 / 52.77
+  true motion + S, 40k      78.02 / 72.80

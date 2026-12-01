@@ -185,6 +185,7 @@ B, true motion + S(x, n) at 7,000 iterations (still blurred, motion right).
 | change | per frame | 0.052 | 0.045 | 0.025 | about equal |
 | LPIPS (AlexNet) | per frame | 0.039 | 0.050 | 0.002 | wrong way |
 | visible difference, JOD (higher is better) | per frame | 7.54 | 8.34 | 9.28 | yes |
+| VMAF v0.6.1 (higher is better; true motion + S at 40k: 78.0) | video | 47.8 | 57.2 | 94.4 | yes |
 | error of the frame-to-frame change | temporal | 0.46 | 0.35 | 0.23 | a little |
 | t-LPIPS | temporal | 0.0033 | 0.0045 | 0.0006 | wrong way |
 | tOF, px (Farnebäck) | temporal | 1.34 | 0.64 | 0.20 | yes, 2.1× |
@@ -195,7 +196,11 @@ B, true motion + S(x, n) at 7,000 iterations (still blurred, motion right).
 LPIPS and t-LPIPS reward sharpness and so prefer A. The self-consistency along an estimated flow follows the swimming
 pattern and rates A as more consistent than the truth. tOF needs only the truth's video, not the geometry.
 
-Caveats: one pair, one material; Farnebäck flow instead of RAFT; VMAF, the video pathway of ColorVideoVDP and FLIP
+VMAF: ffmpeg 7.1 with libvmaf (the build that ships with `imageio-ffmpeg`), frames upscaled 4× (bicubic) to 1024 px,
+`[d][r]libvmaf=model=version=vmaf_v0.6.1`; the model is made for natural video at 1080p, so the absolute values
+mean little here.
+
+Caveats: one pair, one material; Farnebäck flow instead of RAFT; the video pathway of ColorVideoVDP and FLIP
 are not installed; a test step is 6.2°, coarser than video metrics assume. Which of these agree with observers is
 not known.
 
