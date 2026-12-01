@@ -24,6 +24,8 @@ Does a deformation-field 4DGS keep the look of a translucent object that moves? 
    still turn by 36–44°; a local-rigidity loss makes them turn less (26–30° at 20,000 iterations, stopped). The
    literature agrees: no method read learns free motion and shading together; rigid objects are solved with one pose
    per frame, estimated sequentially ([`4dgs_literature.md`](4dgs_literature.md)).
+   With one rigid pose per time, estimated in the order of time with the object's mask and a smoothness term, the
+   rotation comes out within 0.1° and the result reaches that of the true motion.
 6. **The usual metrics miss it or point the wrong way.** On a pair with about the same per-frame error, LPIPS and
    t-LPIPS prefer the reconstruction whose detail swims; the flow error (tOF) and a visible-difference metric notice.
 
@@ -175,6 +177,42 @@ The representation of the shading is sufficient; what is missing is a pull towar
 the photometric loss only reaches as far as a Gaussian's footprint (3% of the object's width) while a turn of 90°
 moves a point by the object's width.
 
+### One rigid pose per time, estimated in the order of time (`train_rigid.py` in the patch)
+
+Following the methods for rigid objects (Hirai et al. 2026, Yunus et al. 2026, Hampali et al. 2023): no deformation
+field, one rotation vector and translation per training time. The shape is built on the 5 frames around t = 0.5; then
+one frame is added on each side per round, its pose fitted alone (100 iterations, starting from its neighbours'
+extrapolation) and then Gaussians, shading and all poses of the window together (200 iterations); 8,000 joint
+iterations at the end. Colour = SH colour × S(x, n) as above, with the SH evaluated in the object's frame.
+
+With the image loss alone the poses did not come out (first check, ±17 frames: −8°, −5°, −2° where the truth is −9°,
+−8°, −7°; axis off by 8°; the object drifting). Two cues from that literature fixed it:
+
+- the object's mask against the rendered coverage (weight 0.5): the shadow side of a back-lit object is as dark as
+  the background, so the image hardly shows the outline there;
+- the squared second difference of the poses over time (weight 10).
+
+| translucent, 180° | rotation error (all 150 times) | axis off | contrast | sharpness | change | detail: best f per pair | detail: r(1) | tOF, px | VMAF |
+|---|---|---|---|---|---|---|---|---|---|
+| truth | | | 0.526 | 0.0200 | (noise 2.5%) | 0.80–1.00 | 0.78 | (noise 0.20) | (noise 94.4) |
+| 4DGS (learned deformation, fixed colour) | 49–54° | | 0.527 | 0.0188 | 5.2% | 0.55–0.90 | 0.62 | 1.34 | 47.8 |
+| estimated poses + S(x, n) | ≤ 0.1° | ≤ 0.06° | 0.529 | 0.0172 | 4.1% | 0.90–1.00 | 0.90 | 0.62 | 76.4 |
+| true motion + S(x, n) | 0 (given) | | 0.527 | 0.0196 | 3.6% | 0.89–0.95 | 0.84 | 0.78 | 78.0 |
+
+Rotation relative to the reference time; 1 h 16 min, 25,600 joint iterations, 98k Gaussians. The estimated poses reach
+the result of the true motion. It is less sharp (0.86 of the truth's), with fewer joint iterations than the 40,000
+of the other runs.
+
+![Truth, 4DGS, estimated poses with the shading field](../experiments/trans_motion/results/poses_sf_sweep180_frames.png)
+
+*Columns: truth, 4DGS, estimated poses + S(x, n). Video:
+[`poses_sf_sweep180.gif`](../experiments/trans_motion/results/poses_sf_sweep180.gif).*
+
+**What this does not show.** The motion is a turn at constant speed, which the smoothness term and the extrapolated
+start fit exactly: after the first frames found the speed from the images (1.2° per step, starting from no motion),
+the prior alone could carry the rest. A motion whose speed changes is needed to tell how far the images determine the
+pose. The masks are the true ones. Rigid objects only.
+
 ## 5. Which metrics notice ([`video_metrics.py`](../experiments/trans_motion/video_metrics.py))
 
 A pair with about the same per-frame error and different motion: A, the 4DGS at 40,000 iterations (detail swims);
@@ -237,6 +275,7 @@ python experiments/trans_motion/shading_field.py bunny__sss_d0__sweep180__back b
 
 # training: official Deformable 3D Gaussians with patches/deformable3dgs.patch applied
 python train.py -s <data> -m output/<name> --eval --is_blender --no_deform_scale [--shading_field] [--oracle_amplitude 180] [--lambda_rigid 4]
+python train_rigid.py -s <data> -m output/<name> --eval --is_blender --shading_field --truth_amplitude 180
 python render.py -m output/<name> --iteration 40000 --skip_train --mode render
 
 # measures (CPU)

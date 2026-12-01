@@ -1,18 +1,19 @@
 diff --git a/arguments/__init__.py b/arguments/__init__.py
-index beecf64..e878570 100644
+index beecf64..80236eb 100644
 --- a/arguments/__init__.py
 +++ b/arguments/__init__.py
-@@ -60,6 +60,9 @@ class ModelParams(ParamGroup):
+@@ -60,6 +60,10 @@ class ModelParams(ParamGroup):
          self.load2gpu_on_the_fly = False
          self.is_blender = False
          self.is_6dof = False
 +        self.no_deform_scale = False  # ignore the deformation's size output (sizes fixed over time)
 +        self.oracle_amplitude = 0.0   # > 0: replace the deformation by the true turn, A (t - 0.5) degrees about +y
++        self.rigid_poses = False      # one rigid pose per training time instead of the deformation (train_rigid.py)
 +        self.shading_field = False    # colour = the Gaussian's colour x S(world position, world normal), an MLP
          super().__init__(parser, "Loading Parameters", sentinel)
  
      def extract(self, args):
-@@ -80,6 +83,10 @@ class OptimizationParams(ParamGroup):
+@@ -80,6 +84,10 @@ class OptimizationParams(ParamGroup):
      def __init__(self, parser):
          self.iterations = 40_000
          self.warm_up = 3_000
@@ -24,16 +25,18 @@ index beecf64..e878570 100644
          self.position_lr_final = 0.0000016
          self.position_lr_delay_mult = 0.01
 diff --git a/gaussian_renderer/__init__.py b/gaussian_renderer/__init__.py
-index 27da037..f0694a7 100644
+index 27da037..48eba68 100644
 --- a/gaussian_renderer/__init__.py
 +++ b/gaussian_renderer/__init__.py
-@@ -92,7 +92,21 @@ def render(viewpoint_camera, pc: GaussianModel, pipe, bg_color: torch.Tensor, d_
+@@ -92,7 +92,25 @@ def render(viewpoint_camera, pc: GaussianModel, pipe, bg_color: torch.Tensor, d_
      # from SHs in Python, do it. If not, then SH -> RGB conversion will be done by rasterizer.
      shs = None
      colors_precomp = None
 -    if colors_precomp is None:
 +    field = getattr(pc, "shading_field", None)
-+    if field is not None:        # --shading_field: the Gaussian's colour x a shading fixed in the world
++    if override_color is not None:
++        colors_precomp = override_color
++    elif field is not None:        # --shading_field: the Gaussian's colour x a shading fixed in the world
 +        from utils.general_utils import build_rotation
 +        n_g = pc.get_xyz.shape[0]
 +        idx = torch.arange(n_g, device="cuda")
@@ -44,13 +47,15 @@ index 27da037..f0694a7 100644
 +        normal = build_rotation(rotations)[idx, :, k] * sign[:, None]
 +        shs_view = pc.get_features.transpose(1, 2).view(-1, 3, (pc.max_sh_degree + 1) ** 2)
 +        dir_pp = means3D.detach() - viewpoint_camera.camera_center.repeat(n_g, 1)
++        if getattr(pc, "obj_R", None) is not None:
++            dir_pp = dir_pp @ pc.obj_R.detach()          # into the object's frame: R^T d
 +        base = torch.clamp_min(eval_sh(pc.active_sh_degree, shs_view, dir_pp / dir_pp.norm(dim=1, keepdim=True)) + 0.5, 0.0)
 +        colors_precomp = base * field(means3D, normal)
 +    elif colors_precomp is None:
          if pipe.convert_SHs_python:
              shs_view = pc.get_features.transpose(1, 2).view(-1, 3, (pc.max_sh_degree + 1) ** 2)
              dir_pp = (pc.get_xyz - viewpoint_camera.camera_center.repeat(pc.get_features.shape[0], 1))
-@@ -101,8 +115,6 @@ def render(viewpoint_camera, pc: GaussianModel, pipe, bg_color: torch.Tensor, d_
+@@ -101,8 +119,6 @@ def render(viewpoint_camera, pc: GaussianModel, pipe, bg_color: torch.Tensor, d_
              colors_precomp = torch.clamp_min(sh2rgb + 0.5, 0.0)
          else:
              shs = pc.get_features
@@ -59,7 +64,7 @@ index 27da037..f0694a7 100644
  
      # Rasterize visible Gaussians to image, obtain their radii (on screen).
      rendered_image, radii, depth = rasterizer(
-@@ -123,4 +135,6 @@ def render(viewpoint_camera, pc: GaussianModel, pipe, bg_color: torch.Tensor, d_
+@@ -123,4 +139,6 @@ def render(viewpoint_camera, pc: GaussianModel, pipe, bg_color: torch.Tensor, d_
              "viewspace_points_densify": screenspace_points_densify,
              "visibility_filter": radii > 0,
              "radii": radii,
@@ -83,10 +88,10 @@ index 7996030..5e9df17 100644
          bg_color = [1, 1, 1] if dataset.white_background else [0, 0, 0]
          background = torch.tensor(bg_color, dtype=torch.float32, device="cuda")
 diff --git a/scene/deform_model.py b/scene/deform_model.py
-index dedabad..8d20463 100644
+index dedabad..0182156 100644
 --- a/scene/deform_model.py
 +++ b/scene/deform_model.py
-@@ -7,14 +7,65 @@ from utils.system_utils import searchForMaxIteration
+@@ -7,14 +7,106 @@ from utils.system_utils import searchForMaxIteration
  from utils.general_utils import get_expon_lr_func
  
  
@@ -118,6 +123,36 @@ index dedabad..8d20463 100644
 +        return torch.exp(self.net(torch.cat([self.enc(x * self.x_scale, self.fx), self.enc(n, self.fn)], dim=-1)))
 +
 +
++class RigidPoses(nn.Module):
++    """--rigid_poses: a rotation vector and a translation per training time; between them linear interpolation"""
++
++    def __init__(self, times):
++        super().__init__()
++        self.register_buffer("times", torch.as_tensor(times, dtype=torch.float32))
++        self.rot = nn.ParameterList([nn.Parameter(torch.zeros(3)) for _ in times])
++        self.trans = nn.ParameterList([nn.Parameter(torch.zeros(3)) for _ in times])
++
++    def forward(self, t):
++        i = int(torch.searchsorted(self.times, torch.tensor(t, device=self.times.device)).clamp(1, len(self.times) - 1))
++        t0, t1 = float(self.times[i - 1]), float(self.times[i])
++        w = min(max((t - t0) / max(t1 - t0, 1e-9), 0.0), 1.0)
++        if w < 1e-6:
++            return self.rot[i - 1], self.trans[i - 1]
++        if w > 1 - 1e-6:
++            return self.rot[i], self.trans[i]
++        return (1 - w) * self.rot[i - 1] + w * self.rot[i], (1 - w) * self.trans[i - 1] + w * self.trans[i]
++
++
++def rotvec_to_R_q(r):
++    """Rodrigues: rotation matrix and quaternion (w, x, y, z) of a rotation vector, differentiable at 0"""
++    th = torch.sqrt((r * r).sum() + 1e-12)
++    k = r / th
++    K = torch.zeros(3, 3, device=r.device)
++    K[0, 1], K[0, 2], K[1, 0], K[1, 2], K[2, 0], K[2, 1] = -k[2], k[1], k[2], -k[0], -k[1], k[0]
++    R = torch.eye(3, device=r.device) + torch.sin(th) * K + (1 - torch.cos(th)) * (K @ K)
++    return R, torch.cat([torch.cos(th / 2)[None], torch.sin(th / 2) * k])
++
++
  class DeformModel:
      def __init__(self, is_blender=False, is_6dof=False):
          self.deform = DeformNetwork(is_blender=is_blender, is_6dof=is_6dof).cuda()
@@ -135,6 +170,11 @@ index dedabad..8d20463 100644
 +            self.shading_optimizer = torch.optim.Adam(self.shading.parameters(), lr=1e-3)
 +            self.shading_lr = get_expon_lr_func(lr_init=1e-3, lr_final=1e-4, max_steps=40000)
 +        gaussians.shading_field = self.shading
++        gaussians.obj_R = None          # the object's rotation at the rendered time (rigid poses): SH in its frame
++        self.poses = None
++
++    def setup_poses(self, times):
++        self.poses = RigidPoses(times).cuda()
 +
      def step(self, xyz, time_emb):
 -        return self.deform(xyz, time_emb)
@@ -146,6 +186,12 @@ index dedabad..8d20463 100644
 +            x, q = self.gaussians.get_xyz, self.gaussians.get_rotation
 +            qR = torch.tensor([math.cos(th / 2), 0.0, math.sin(th / 2), 0.0], device="cuda").expand_as(q)
 +            return x @ R.T - x, quat_mul(qR, q) - q, 0.0
++        if getattr(self, "poses", None) is not None:      # --rigid_poses
++            r, tr = self.poses(float(time_emb[0, 0]))
++            R, qR = rotvec_to_R_q(r)
++            x, q = self.gaussians.get_xyz, self.gaussians.get_rotation
++            self.gaussians.obj_R = R
++            return x @ R.T + tr - x, quat_mul(qR.expand_as(q), q) - q, 0.0
 +        d_xyz, d_rotation, d_scaling = self.deform(xyz, time_emb)
 +        if getattr(self, "no_scale", False):  # --no_deform_scale: sizes fixed over time
 +            d_scaling = 0.0
@@ -153,16 +199,18 @@ index dedabad..8d20463 100644
  
      def train_setting(self, training_args):
          l = [
-@@ -33,6 +84,8 @@ class DeformModel:
+@@ -33,6 +125,10 @@ class DeformModel:
          out_weights_path = os.path.join(model_path, "deform/iteration_{}".format(iteration))
          os.makedirs(out_weights_path, exist_ok=True)
          torch.save(self.deform.state_dict(), os.path.join(out_weights_path, 'deform.pth'))
++        if getattr(self, 'poses', None) is not None:
++            torch.save(self.poses.state_dict(), os.path.join(out_weights_path, 'poses.pth'))
 +        if getattr(self, 'shading', None) is not None:
 +            torch.save(self.shading.state_dict(), os.path.join(out_weights_path, 'shading.pth'))
  
      def load_weights(self, model_path, iteration=-1):
          if iteration == -1:
-@@ -41,6 +94,11 @@ class DeformModel:
+@@ -41,6 +137,16 @@ class DeformModel:
              loaded_iter = iteration
          weights_path = os.path.join(model_path, "deform/iteration_{}/deform.pth".format(loaded_iter))
          self.deform.load_state_dict(torch.load(weights_path))
@@ -171,6 +219,11 @@ index dedabad..8d20463 100644
 +    def load_shading(self):
 +        if getattr(self, 'shading', None) is not None:
 +            self.shading.load_state_dict(torch.load(os.path.join(self.loaded_dir, 'shading.pth')))
++        p = os.path.join(self.loaded_dir, 'poses.pth')
++        if os.path.exists(p):
++            sd = torch.load(p)
++            self.setup_poses(sd['times'].cpu().numpy())
++            self.poses.load_state_dict(sd)
  
      def update_learning_rate(self, iteration):
          for param_group in self.optimizer.param_groups:
@@ -261,3 +314,218 @@ index bc9b03f..77334cf 100644
  
      print("Best PSNR = {} in Iteration {}".format(best_psnr, best_iteration))
  
+diff --git a/train_rigid.py b/train_rigid.py
+new file mode 100644
+index 0000000..03817e5
+--- /dev/null
++++ b/train_rigid.py
+@@ -0,0 +1,209 @@
++# -*- coding: utf-8 -*-
++"""
++A rigid object that moves under a fixed light, one view per time: one pose per training time instead of a deformation
++field, estimated in the order of time (as in Hirai et al. 2026, Yunus et al. 2026, Hampali et al. 2023: build the
++shape at one time, start each next pose from the previous one, alternate with refining the shape on the frames done
++so far, optimise everything together only at the end).
++
++    phase 0   the frames within --w0 steps of the reference time (t nearest 0.5): Gaussians and shading with all poses
++              at identity (--it0a iterations), then with the poses of that window free (--it0b)
++    rounds    one new frame on each side of the window; its pose starts from its neighbour's and is fitted alone
++              (--it_pose iterations per new frame), then Gaussians, shading and all poses of the window together
++              (--it_joint; half of the samples from the --recent newest frames)
++    final     all frames together (--it_final)
++
++Besides the image loss: the object's mask against the rendered coverage (--lambda_mask; a back-lit object's shadow
++side is as dark as the background, so the image alone hardly shows the outline there), and the squared second
++difference of the poses over time (--lambda_smooth; a new pose starts from its neighbours' extrapolation).
++
++The reference frame's pose stays at identity (the gauge). Densification runs in the joint iterations until
++--densify_until_iter; there is no opacity reset after phase 0 (it would blind the pose fitting).
++
++    python train_rigid.py -s <data> -m output/<name> --eval --is_blender --shading_field [--truth_amplitude 180]
++    --truth_amplitude A: only for the printed check, the true turn A (t - 0.5) degrees about +y
++"""
++
++import math
++import os
++import random
++import sys
++from argparse import ArgumentParser
++
++import torch
++
++from arguments import ModelParams, OptimizationParams, PipelineParams
++from gaussian_renderer import render
++from scene import DeformModel, GaussianModel, Scene
++from train import prepare_output_and_logger
++from utils.general_utils import safe_state
++from utils.loss_utils import l1_loss, ssim
++
++
++def main():
++    parser = ArgumentParser()
++    lp, op, pp = ModelParams(parser), OptimizationParams(parser), PipelineParams(parser)
++    parser.add_argument("--w0", type=int, default=2)
++    parser.add_argument("--it0a", type=int, default=1000)
++    parser.add_argument("--it0b", type=int, default=2000)
++    parser.add_argument("--it_pose", type=int, default=100)
++    parser.add_argument("--it_joint", type=int, default=200)
++    parser.add_argument("--recent", type=int, default=6)
++    parser.add_argument("--it_final", type=int, default=8000)
++    parser.add_argument("--max_rounds", type=int, default=10 ** 9, help="stop after this many rounds (a check)")
++    parser.add_argument("--pose_lr", type=float, default=5e-4)
++    parser.add_argument("--lambda_mask", type=float, default=0.5)
++    parser.add_argument("--lambda_smooth", type=float, default=10.0)
++    parser.add_argument("--truth_amplitude", type=float, default=0.0)
++    parser.add_argument("--quiet", action="store_true")
++    args = parser.parse_args(sys.argv[1:])
++    args.rigid_poses = True
++    safe_state(args.quiet)
++    dataset, opt, pipe = lp.extract(args), op.extract(args), pp.extract(args)
++    dataset.rigid_poses = True
++    prepare_output_and_logger(dataset)
++    gaussians = GaussianModel(dataset.sh_degree)
++    deform = DeformModel(dataset.is_blender, dataset.is_6dof)
++    deform.train_setting(opt)
++    scene = Scene(dataset, gaussians)
++    gaussians.training_setup(opt)
++    deform.setup_extras(dataset, gaussians)
++    cams = sorted(scene.getTrainCameras(), key=lambda c: float(c.fid))
++    times = [float(c.fid) for c in cams]
++    deform.setup_poses(times)
++    P = deform.poses
++    K = len(cams)
++    ref = min(range(K), key=lambda i: abs(times[i] - 0.5))
++    groups = []
++    for i in range(K):
++        groups += [{"params": [P.rot[i]], "lr": 0.0, "name": f"r{i}"}, {"params": [P.trans[i]], "lr": 0.0, "name": f"t{i}"}]
++    pose_opt = torch.optim.Adam(groups, lr=0.0, eps=1e-15)
++    background = torch.tensor([1, 1, 1] if dataset.white_background else [0, 0, 0], dtype=torch.float32, device="cuda")
++    state = {"it": 0, "lo": 0, "hi": 0}
++    import imageio.v2 as imageio
++    import numpy as np
++    masks = [torch.tensor(np.asarray(imageio.imread(os.path.join(dataset.source_path, "train", c.image_name + ".png")),
++                                     np.float32)[..., 3] / 255.0, device="cuda") for c in cams]
++    black = torch.zeros(3, device="cuda")
++
++    def smoothness():
++        lo, hi = state["lo"], state["hi"]
++        if hi - lo < 2:
++            return torch.zeros((), device="cuda")
++        r = torch.stack([P.rot[i] for i in range(lo, hi + 1)])
++        t = torch.stack([P.trans[i] for i in range(lo, hi + 1)])
++        return ((r[2:] - 2 * r[1:-1] + r[:-2]) ** 2).sum() + 10.0 * ((t[2:] - 2 * t[1:-1] + t[:-2]) ** 2).sum()
++
++    def set_pose_lr(active, lr):
++        for g in pose_opt.param_groups:
++            i = int(g["name"][1:])
++            g["lr"] = 0.0 if (i == ref or i not in active) else (lr if g["name"][0] == "r" else lr * 0.2)
++
++    def step(idx, joint):
++        cam = cams[idx]
++        N = gaussians.get_xyz.shape[0]
++        d_xyz, d_rot, d_scale = deform.step(gaussians.get_xyz.detach(), cam.fid.unsqueeze(0).expand(N, -1))
++        pkg = render(cam, gaussians, pipe, background, d_xyz, d_rot, d_scale, dataset.is_6dof)
++        gt = cam.original_image.cuda()
++        Ll1 = l1_loss(pkg["render"], gt)
++        loss = (1.0 - opt.lambda_dssim) * Ll1 + opt.lambda_dssim * (1.0 - ssim(pkg["render"], gt))
++        if args.lambda_mask > 0:
++            alpha = render(cam, gaussians, pipe, black, d_xyz, d_rot, d_scale, dataset.is_6dof,
++                           override_color=torch.ones_like(gaussians.get_xyz))["render"][0]
++            loss = loss + args.lambda_mask * (alpha - masks[idx]).abs().mean()
++        if args.lambda_smooth > 0:
++            loss = loss + args.lambda_smooth * smoothness()
++        loss.backward()
++        with torch.no_grad():
++            if joint:
++                state["it"] += 1
++                it = state["it"]
++                if it % 1000 == 0:
++                    gaussians.oneupSHdegree()
++                vis, radii = pkg["visibility_filter"], pkg["radii"]
++                gaussians.max_radii2D[vis] = torch.max(gaussians.max_radii2D[vis], radii[vis])
++                if it < opt.densify_until_iter:
++                    gaussians.add_densification_stats(pkg["viewspace_points_densify"], vis)
++                    if it > opt.densify_from_iter and it % opt.densification_interval == 0:
++                        gaussians.densify_and_prune(opt.densify_grad_threshold, 0.005, scene.cameras_extent,
++                                                    20 if it > opt.opacity_reset_interval else None)
++                gaussians.optimizer.step()
++                gaussians.update_learning_rate(it)
++                if deform.shading_optimizer is not None:
++                    deform.shading_optimizer.step()
++                    for g in deform.shading_optimizer.param_groups:
++                        g["lr"] = deform.shading_lr(it)
++            pose_opt.step()
++            pose_opt.zero_grad(set_to_none=True)
++            gaussians.optimizer.zero_grad(set_to_none=True)
++            if deform.shading_optimizer is not None:
++                deform.shading_optimizer.zero_grad()
++        return Ll1.item()
++
++    def report(window, tag):
++        rows, errs = [], []
++        for i in window:
++            r, tr = P.rot[i].detach(), P.trans[i].detach()
++            ang = math.degrees(float(r.norm()))
++            ry = math.degrees(float(r[1]))
++            off = math.degrees(float(torch.sqrt(r[0] ** 2 + r[2] ** 2)))
++            true = args.truth_amplitude * (times[i] - 0.5)
++            errs.append(abs(ry - true))
++            rows.append(f"{i:4d} t {times[i]:.3f} true {true:7.2f} about y {ry:7.2f} off-axis {off:5.2f} |t| {float(tr.norm()):.4f}")
++        sel = rows if len(rows) <= 12 else rows[:4] + ["   ..."] + rows[len(rows) // 2 - 1:len(rows) // 2 + 2] + ["   ..."] + rows[-4:]
++        print(f"[{tag}] it {state['it']} N {gaussians.get_xyz.shape[0]} window {window[0]}..{window[-1]} "
++              f"|angle error| mean {sum(errs) / len(errs):.2f} max {max(errs):.2f} deg", flush=True)
++        print("\n".join(sel), flush=True)
++
++    def save(tag_iter):
++        scene.save(tag_iter)
++        deform.save_weights(dataset.model_path, tag_iter)
++
++    lo, hi = max(ref - args.w0, 0), min(ref + args.w0, K - 1)
++    window = list(range(lo, hi + 1))
++    state["lo"], state["hi"] = lo, hi
++    set_pose_lr([], 0.0)
++    for _ in range(args.it0a):
++        step(random.choice(window), True)
++    set_pose_lr(window, args.pose_lr * 0.2)
++    for _ in range(args.it0b):
++        step(random.choice(window), True)
++    report(window, "phase 0")
++    rnd = 0
++    while (lo > 0 or hi < K - 1) and rnd < args.max_rounds:
++        rnd += 1
++        new = []
++        with torch.no_grad():
++            if lo > 0:
++                lo -= 1
++                P.rot[lo].copy_(2 * P.rot[lo + 1] - P.rot[lo + 2])
++                P.trans[lo].copy_(2 * P.trans[lo + 1] - P.trans[lo + 2])
++                new.append(lo)
++            if hi < K - 1:
++                hi += 1
++                P.rot[hi].copy_(2 * P.rot[hi - 1] - P.rot[hi - 2])
++                P.trans[hi].copy_(2 * P.trans[hi - 1] - P.trans[hi - 2])
++                new.append(hi)
++        window = list(range(lo, hi + 1))
++        state["lo"], state["hi"] = lo, hi
++        set_pose_lr(new, args.pose_lr)
++        for j in range(args.it_pose * len(new)):
++            step(new[j % len(new)], False)
++        set_pose_lr(window, args.pose_lr * 0.2)
++        recent = window[:args.recent // 2] + window[-(args.recent // 2):]
++        for j in range(args.it_joint):
++            step(random.choice(recent if j % 2 == 0 else window), True)
++        if rnd % 5 == 0 or (lo == 0 and hi == K - 1):
++            report(window, f"round {rnd}")
++        if rnd % 20 == 0:
++            save(state["it"])
++    set_pose_lr(window, args.pose_lr * 0.2)
++    for j in range(args.it_final if rnd < args.max_rounds else 0):
++        step(random.choice(window), True)
++        if (j + 1) % 2000 == 0:
++            report(window, f"final {j + 1}")
++    save(40000)                                   # the name render.py and the measures expect
++    print("\nTraining complete.", flush=True)
++
++
++if __name__ == "__main__":
++    main()
