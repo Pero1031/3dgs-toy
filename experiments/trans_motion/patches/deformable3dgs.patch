@@ -87,6 +87,35 @@ index 7996030..5e9df17 100644
  
          bg_color = [1, 1, 1] if dataset.white_background else [0, 0, 0]
          background = torch.tensor(bg_color, dtype=torch.float32, device="cuda")
+diff --git a/scene/dataset_readers.py b/scene/dataset_readers.py
+index 834b6d9..629a9f1 100644
+--- a/scene/dataset_readers.py
++++ b/scene/dataset_readers.py
+@@ -417,6 +417,11 @@ def readNerfiesCameras(path):
+         val_img = dataset_json['val_ids']
+         all_img = train_img + val_img
+         ratio = 1.0
++    elif 'iphone' in name:  # DyCheck iPhone data: the hand-held camera trains, the static cameras test; 2x images
++        train_img = dataset_json['train_ids']
++        val_img = dataset_json['val_ids']
++        all_img = train_img + val_img
++        ratio = 0.5
+     elif name.startswith('interp'):
+         all_id = dataset_json['ids']
+         train_img = all_id[::4]
+@@ -431,9 +436,10 @@ def readNerfiesCameras(path):
+     train_num = len(train_img)
+ 
+     all_cam = [meta_json[i]['camera_id'] for i in all_img]
+-    all_time = [meta_json[i]['time_id'] for i in all_img]
++    tkey = 'time_id' if 'time_id' in meta_json[all_img[0]] else 'warp_id'   # DyCheck names it warp_id
++    all_time = [meta_json[i][tkey] for i in all_img]
+     max_time = max(all_time)
+-    all_time = [meta_json[i]['time_id'] / max_time for i in all_img]
++    all_time = [meta_json[i][tkey] / max_time for i in all_img]
+     selected_time = set(all_time)
+ 
+     # all poses
 diff --git a/scene/deform_model.py b/scene/deform_model.py
 index dedabad..0182156 100644
 --- a/scene/deform_model.py

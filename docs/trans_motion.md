@@ -1,5 +1,7 @@
 # Translucency in motion: a translucent object that turns under a fixed light
 
+Problems found and what is still open: [`problems.md`](problems.md). Literature: [`4dgs_literature.md`](4dgs_literature.md).
+
 Does a deformation-field 4DGS keep the look of a translucent object that moves? Code in
 [`experiments/trans_motion`](../experiments/trans_motion); stimuli are made with
 [`experiments/gloss_motion/make_motion.py`](../experiments/gloss_motion/make_motion.py) (Blender, GPU).
@@ -244,10 +246,12 @@ not known.
 
 ## Limits
 
-- One method (Deformable 3D Gaussians), one shape, one motion (a rigid turn), two materials, one test camera.
-- The 60° and 180° runs differ in the size setting.
-- The shading field was run on the translucent object only.
-- No observer data yet; the measures are image statistics.
+See [`problems.md`](problems.md), section 3. In short: one method, one shape, one motion at constant speed, true masks,
+the shading field and the poses on the translucent object only, no observer data.
+
+Public data were considered for the metric comparison and set aside: the artefact needs a textureless object turning
+far under a fixed light, and neither DyCheck's `paper-windmill` nor LumiMotion's benchmark has one. The loader in the
+patch reads the DyCheck iPhone layout (`'iphone'` in the parent folder's name); no training was run on it.
 
 ## Literature
 

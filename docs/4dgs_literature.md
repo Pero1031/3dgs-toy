@@ -113,6 +113,14 @@ correctness of the motion.
    estimated and with true flow) next to the detail-motion measure, and test them against observers with still and
    moving conditions (pairwise, JOD). Ask about the material too, not only about the difference.
 
+## Public data checked for the swimming artefact
+
+The artefact needs an object without surface pattern that turns far under a fixed light. DyCheck iPhone
+`paper-windmill` (Apache 2.0; held-out static cameras, so temporal metrics are possible): a patterned pinwheel in a
+mostly static scene. LumiMotion's benchmark (CC BY 4.0, 3.7 GB on Zenodo; one view per time): clothed Mixamo characters
+on a patterned floor in the published figures; the scene `spheres` was not seen. Neither fits; no data set made for
+textureless moving objects was found.
+
 ## Closest public code
 
 Deformable 3DGS (in use); MotionGS and Gaussian Splatting Lucas-Kanade (flow on Deformable 3DGS; availability to be

@@ -29,9 +29,13 @@ local rigidity.*
 [literature survey of glossy 3DGS methods](experiments/gloss/reports/glossy_3dgs_literature_survey.md) are the
 starting point of the gloss experiments.
 
-![Truth, 4DGS, true motion with a shading fixed in the world](experiments/trans_motion/results/oracle_sf_sweep180.gif)
+![Truth, 4DGS, estimated rigid poses with a shading fixed in the world](experiments/trans_motion/results/poses_sf_sweep180.gif)
 
-*Translucency in motion. Left to right: truth, 4DGS, true motion with the shading field.*
+*Translucency in motion, fixed test view over time. Left to right: truth, 4DGS (the bumps swim), one estimated rigid
+pose per time with the shading field.*
+
+Notes: [translucency in motion](docs/trans_motion.md), the [problems found and what is still open](docs/problems.md),
+and a [survey of dynamic Gaussian splatting](docs/4dgs_literature.md) (motion, appearance under motion, video quality).
 
 ## Implementation
 
