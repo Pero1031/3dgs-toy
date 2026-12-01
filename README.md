@@ -16,7 +16,7 @@ tests the cause, and where possible tries a fix. Everything runs on one 8 GB GPU
 | **[Gloss in motion](experiments/gloss_motion/README.md)** | A turning glossy object: the deformation field gets the normals wrong by 30°. Fixed sizes, flatness and local rigidity bring that to 7°. Yet the reflection model stays unused: the highlights are painted onto the surface |
 | **[Colour](experiments/color/README.md)** | On wide-gamut scenes, the clamp of colour at 0 costs exactly what clipping the truth costs (Δu'v' 0.022). PSNR does not show it |
 | **[Translucency](experiments/relight/README.md)** | A relightable method (R3DG) relights wax as if it were opaque: 2–3× the true shading contrast |
-| **[Translucency in motion](docs/trans_motion.md)** | A translucent object turning under a fixed light: still frames keep the look, but the bumps swim, because the Gaussians turn 31–42° of 90° and redraw the shading. A shading fixed in the world, S(position, normal), keeps both when the motion is given |
+| **[Translucency in motion](docs/trans_motion.md)** | A translucent object turning under a fixed light: still frames keep the look, but the bumps swim, because the Gaussians turn 31–42° of 90° and redraw the shading. A shading fixed in the world, S(position, normal), keeps both when the motion is given, but the motion is not found when learned together with it. LPIPS and t-LPIPS prefer the swimming reconstruction |
 
 [A gold statue against a diffuse one](experiments/gloss/README.md) and a
 [literature survey of glossy 3DGS methods](experiments/gloss/reports/glossy_3dgs_literature_survey.md) are the
