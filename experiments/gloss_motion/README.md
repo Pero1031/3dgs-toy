@@ -548,6 +548,40 @@ peaks × 0.6, model.)
   show it directly.
 - The models lose both: the moving part (local highlights 0.14–0.39) and the peaks (0.54–0.69 of the truth's).
 
+### How much is the image resolution? ([`gloss_measures.py`](gloss_measures.py))
+
+The eye forgave a highlight in a slightly wrong place (the models look clearly glossier than the painted picture,
+which the position-strict metrics rate the same) but not a dimmer one. `gloss_measures.py` therefore also counts the
+local highlights an image has of its own, wherever they are, and the peaks of the linear luminance, as shares of the
+truth's.
+
+The truth's highlights are at the limit of 256 px: the median blob is 1 px, 67–75% of the blobs are 1–2 px, and the
+blobs of up to 3 × 3 px hold 46–68% of the highlight pixels. The rasterizer adds 0.3 px² to every Gaussian's screen
+covariance (`forward.cu`), a blur of σ = 0.55 px that no training can undo.
+
+| | At the truth's places | Own highlights: pixels | Excess | Blobs | Peak p99 | Peak p99.9 | Change over time |
+|---|---|---|---|---|---|---|---|
+| **Static blob** (90 views of a still object) | | | | | | | |
+| Truth blurred with σ 0.55 px (the rasterizer's floor) | 0.73 | 0.79 | 0.67 | 0.56 | 0.89 | 0.80 | |
+| Static 3DGS-DR (61k) | 0.53 | 0.88 | 0.74 | 0.86 | 0.86 | 0.79 | |
+| **Turning blob** (one view per time) | | | | | | | |
+| Truth blurred with σ 0.55 px | 0.76 | 0.81 | 0.69 | 0.51 | 0.94 | 0.76 | |
+| Deformable 3DGS (40k) | 0.14 | 0.50 | 0.37 | 0.62 | 0.72 | 0.54 | 0.61 |
+| 4DGS-DR (61k) | 0.14 | 0.57 | 0.43 | 0.58 | 0.74 | 0.56 | 0.72 |
+| **Turning textured bunny** | | | | | | | |
+| Truth blurred with σ 0.55 px | 0.70 | 0.77 | 0.63 | 0.55 | 0.90 | 0.76 | |
+| 4DGS-DR as it was (30k) | 0.34 | 0.66 | 0.48 | 0.40 | 0.82 | 0.61 | 0.71 |
+| With pinned motion (67k) | 0.39 | 0.76 | 0.57 | 0.57 | 0.83 | 0.69 | 0.76 |
+
+- On the still object 3DGS-DR is at the rasterizer's floor in the amount of highlights (excess 0.74 against 0.67)
+  and in the peaks (0.79 against 0.80): what it loses there is what a 0.55 px blur takes from 1 px highlights. This
+  part is the resolution, and it is the same for any Gaussian method at 256 px. At 512 px the same highlights are
+  2 px and the same blur takes little.
+- The turning object loses about as much again: excess 0.37–0.57 and peaks 0.54–0.69 against a floor of 0.63–0.69
+  and 0.76. This part is not the resolution.
+- With pinned motion the bunny model is close to the floor in the amount of highlights (pixels 0.76 against 0.77,
+  excess 0.57 against 0.63); what it lacks most is their place (0.39 against 0.70) and their peaks.
+
 ### Reproduction
 
 ```
