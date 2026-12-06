@@ -1,0 +1,7 @@
+blob1__coat_r0.05__sweep60: 30 test views of 256 px; object 19285 px; the truth's local highlights: 442 px in 106 blobs per view
+  blob size (sqrt of area, px): median 1.0, quartiles 1.0-2.0; blobs of 1-2 px: 67%, holding 19% of the highlight pixels; of up to 9 px: 48%
+                                at truth  own: px  excess  blobs  peak p99  p99.9  change
+truth, other noise seed             0.99     1.00    1.00   1.01      1.00   1.00    1.00
+learned normals                     0.48     0.73    0.61   0.84      0.78   0.68    0.80
+true normals                        0.35     0.70    0.58   0.84      0.78   0.67    0.77
+ceiling (environment at 1)          0.07     0.49    0.29   0.70      2.01   0.95    1.18

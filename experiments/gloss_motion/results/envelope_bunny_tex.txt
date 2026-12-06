@@ -1,0 +1,9 @@
+bunny__coat_r0.05__sweep60__tex: 1683259 samples of 30309 surface points in 150 training views; 7.1% of them in local highlights (excess over the surround > 0.08)
+training views: share of the highlights' excess (linear, over the rest of the object) that the fit puts into
+    tau    a*D    F*E | rest of the object:  |left by a*D|    bias  |left after E| | D against the diffuse light of E:  corr  uniform a  sky covered  up / down
+    0.5   0.09   0.31 |                              0.169  -0.083           0.164 |                                     0.34       0.96         1.00       5.36
+   0.05   0.00   0.36 |                              0.183   0.154           0.156 |                                     0.21       0.83         1.00       5.38
+test view (fixed camera, other times), display values:
+    tau  local highlights, a*D + F*E  a*D alone  reflection part inside them   change
+    0.5                         0.39       0.17                         0.22    0.093
+   0.05                         0.38       0.13                         0.38    0.077

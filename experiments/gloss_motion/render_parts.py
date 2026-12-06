@@ -84,9 +84,11 @@ def main():
     bg = torch.zeros(3, device="cuda")
     if args.sh0:
         gaussians._features_rest.data.zero_()
-    deform = DeformModel(dataset.is_blender, False)
-    deform.use_scale = not getattr(dataset, "no_deform_scale", False)
-    deform.load_weights(dataset.model_path, scene.loaded_iter)
+    deform = None          # models without --deform (a still scene, or a turning object in its own frame)
+    if getattr(dataset, "deform", False):
+        deform = DeformModel(dataset.is_blender, False)
+        deform.use_scale = not getattr(dataset, "no_deform_scale", False)
+        deform.load_weights(dataset.model_path, scene.loaded_iter)
     vdp = VDPLoss().cuda()
 
     test = scene.getTestCameras()

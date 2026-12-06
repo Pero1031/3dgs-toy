@@ -1,6 +1,6 @@
 # What this project keeps outside the repository
 
-State of 2026-12-02, on the one machine the experiments run on (Windows 10, Quadro M4000 8 GB, drive `D:`). Official
+State of 2026-12-07, on the one machine the experiments run on (Windows 10, Quadro M4000 8 GB, drive `D:`). Official
 code stays outside the repository (licences); the repository holds the changes as patches. Nothing below is tracked by
 git, so nothing here survives the loss of the disk except what a patch or a document reproduces.
 
@@ -44,16 +44,21 @@ Models are in `<code>\output\<name>`, the training logs next to the code as `D:\
 | `tm_bunny_d80_back180_sf_rigid` | + local rigidity, stopped at 20,000 | §4 (numbers only) |
 | `tm_bunny_d80_back180_pose` | estimated rigid poses + S(x, n) | §4 |
 | `tm_bunny_d0_back`, `tm_bunny_d0_back180`, `tm_bunny_d80_back180` | collapsed runs (official defaults) | §2 (the collapse) |
+| `gm_blob1_r0.05_pose` | estimated rigid poses on the glossy blob (2026-12-07) | gloss_motion |
 | `smoke_sf`, `smoke_rigid`, `smoke_rigidpose` | short checks | – |
 | `gm_blob1_r0.05`, `jj_r2_20k`, `trial_jj` | gloss_motion baseline; D-NeRF jumpingjacks | gloss_motion, README |
 
-`D:\3dgsdr_work\output`: the `gm_*` and `gp_*` models of gloss_motion and gloss_percept.
+`D:\3dgsdr_work\output`: the `gm_*` and `gp_*` models of gloss_motion and gloss_percept; `gm_blob1_r0.05_objframe` is
+the turning blob trained as a still object in its own frame (2026-12-03).
 
 ## Data (inside the repository folder, ignored by git)
 
 `data/` (7.5 GB) is reproducible from the scripts except the downloads: `data/dnerf` (D-NeRF), `data/nerf_synthetic`,
 `data/dycheck_iphone/paper-windmill` (DyCheck iPhone, official Google Drive, Apache 2.0; not used, see
-[problems.md](problems.md) #14). Raw renders are linear PFM (`data/<experiment>/<name>/raw`, about 0.5 GB for a data set
+[problems.md](problems.md) #14), `data/nerf_ds` (NeRF-DS, 7 scenes, 2.4 GB; release `v0.1-pre-release` of
+github.com/JokerYan/NeRF-DS, zip in `data/nerf_ds_download`), `data/spectromotion_eval` (the NeRF-DS test renders
+published by SpectroMotion's authors, 1.1 GB extracted; `eval_results.zip`, 3.6 GB, from the link in the README of
+github.com/cdfan0627/SpectroMotion, in `data/spectromotion_eval_download`; its scripts were not run). Raw renders are linear PFM (`data/<experiment>/<name>/raw`, about 0.5 GB for a data set
 of 150 + 30 + 30 frames); the `*_png` folders are the 8-bit copies the official code trains on.
 `logs/` (1.1 GB) holds the runs of the repository's own trainer.
 

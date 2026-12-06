@@ -1,0 +1,15 @@
+bunny__coat_r0.05__sweep60__tex: VMAF v0.6.1, 30 frames of the fixed test view, 4x bicubic to 1024 px
+                                 VMAF  VIF s0     s1     s2     s3    ADM  motion
+  truth, other noise seed        83.4   0.876  0.921  0.938  0.951  0.953    2.24
+  moving part x 0.75             82.7   0.891  0.931  0.944  0.954  0.948    2.24
+  moving part x 0.5              65.7   0.787  0.843  0.869  0.887  0.905    2.24
+  moving part x 0.25             52.8   0.701  0.765  0.799  0.824  0.874    2.24
+  moving part x 0 (painted)      43.9   0.636  0.704  0.742  0.771  0.852    2.24
+  peaks x 0.8                    84.4   0.945  0.963  0.967  0.971  0.944    2.24
+  peaks x 0.6                    68.2   0.886  0.911  0.920  0.928  0.894    2.24
+  peaks x 0.4                    54.3   0.822  0.854  0.868  0.880  0.853    2.24
+  blur, sigma 0.5 px             65.8   0.829  0.905  0.942  0.967  0.864    2.24
+  blur, sigma 1 px                5.5   0.610  0.698  0.759  0.822  0.616    2.24
+  blur, sigma 2 px                0.0   0.508  0.562  0.598  0.635  0.429    2.24
+  4DGS-DR as it was (30k)        35.2   0.620  0.696  0.741  0.779  0.803    2.24
+  with pinned motion (67k)       39.9   0.635  0.714  0.760  0.798  0.820    2.24

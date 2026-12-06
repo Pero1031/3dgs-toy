@@ -1,0 +1,49 @@
+{
+ "model": "D:\\3dgsdr_work\\output\\gm_blob1_r0.05_objframe",
+ "iteration": 61000,
+ "rows_of_frames_png": [
+  "truth",
+  "render",
+  "reflection",
+  "view_dep_colour",
+  "constant_colour"
+ ],
+ "test": {
+  "views": 30,
+  "jod": 7.733833634853363,
+  "l1": 0.01975979268866983,
+  "highlights": {
+   "truth": 0.6419264833132426,
+   "render": 0.5858153283596039,
+   "reflection": 0.07355214307705561,
+   "view_dep_colour": 0.029037494957447053,
+   "constant_colour": 0.48322568635145824
+  },
+  "rest_of_object": {
+   "truth": 0.4113015900055567,
+   "render": 0.40989693303902947,
+   "reflection": 0.02495668480793635,
+   "view_dep_colour": -0.019017265612880387,
+   "constant_colour": 0.40395751496156057
+  }
+ },
+ "train": {
+  "views": 30,
+  "jod": 8.536085653305054,
+  "l1": 0.013511124967699205,
+  "highlights": {
+   "truth": 0.6443853298823039,
+   "render": 0.6111984054247538,
+   "reflection": 0.1249310719470183,
+   "view_dep_colour": 0.028725693491287528,
+   "constant_colour": 0.4575416405995687
+  },
+  "rest_of_object": {
+   "truth": 0.40539647936820983,
+   "render": 0.40632344186306,
+   "reflection": 0.022625202561418215,
+   "view_dep_colour": -0.005822425701383812,
+   "constant_colour": 0.38952066004276276
+  }
+ }
+}

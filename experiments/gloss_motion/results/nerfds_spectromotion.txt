@@ -1,0 +1,25 @@
+SpectroMotion on NeRF-DS, test camera. Shares are of the real image's value inside the mask of the moving part.
+scene    frames  mask   PSNR  in mask  sharp hl  own px  excess   p99  p99.9   VMAF  in mask
+as          846  0.23  26.80    24.51      0.37    0.63    0.61  0.99   0.97   23.9     68.6
+basin       668  0.22  19.75    18.47      0.15    0.66    0.61  0.69   0.90   13.8     33.9
+bell        881  0.11  25.46    21.49      0.36    0.70    0.65  1.08   1.02   19.9     49.2
+cup         807  0.13  24.63    21.65      0.19    0.46    0.42  1.04   1.05   33.8     73.3
+plate       424  0.22  20.83    17.06      0.21    0.52    0.44  0.85   0.89   10.3     20.2
+press       487  0.14  26.49    25.08      0.19    0.33    0.28  1.02   0.87   24.2     67.1
+sieve       584  0.12  25.22    22.39      0.25    0.54    0.49  0.79   0.76   26.1     56.3
+
+rank correlation across the scenes (Spearman):
+  PSNR vs psnr_mask           0.82    PSNR in mask vs psnr_mask           1.00
+  PSNR vs sharp_highlights    0.71    PSNR in mask vs sharp_highlights    0.29
+  PSNR vs own_excess          0.14    PSNR in mask vs own_excess         -0.25
+  PSNR vs peak_p999           0.00    PSNR in mask vs peak_p999          -0.21
+  PSNR vs vmaf                0.36    PSNR in mask vs vmaf                0.68
+  PSNR vs vmaf_mask           0.57    PSNR in mask vs vmaf_mask           0.75
+truth's highlight pixels per frame, and within-scene rank correlation of the frames' PSNR in the mask with their share of sharp highlights:
+  as           388 px    0.75
+  basin        955 px    0.41
+  bell         941 px    0.81
+  cup          463 px    0.58
+  plate       2244 px    0.66
+  press        150 px    0.41
+  sieve        534 px    0.69

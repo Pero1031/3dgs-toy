@@ -1,0 +1,7 @@
+blob1__coat_r0.05__sweep60: 30 test frames, 4.0 degrees between the frames compared (gap 2); highlights: excess over the surround > 0.08; specular target within 40 mm and 1.5 degrees; counted when specular and material targets are > 2.5 px apart
+                                              hl px no spec.  counted     f: 25 / 50 / 75%  excess  specular  material  static  index  kept, all
+  truth                                         482     0.12     0.51  -0.18 /  0.33 /  1.61   0.246      0.96      0.42    0.51   0.39       0.53
+  truth, other noise seed                       481     0.12     0.51  -0.18 /  0.33 /  1.60   0.246      0.96      0.42    0.51   0.39       0.53
+  painted (truth's mean per surface point)       46     0.21     0.19  -0.33 /  0.19 /  0.31   0.197      1.05      1.04    1.02   0.00       1.04
+  Deformable 3DGS (40k)                         265     0.16     0.43  -0.22 /  0.23 /  0.48   0.175      0.66      0.66    0.72  -0.00       0.73
+  4DGS-DR (61k)                                 296     0.15     0.48  -0.18 /  0.28 /  0.51   0.174      0.67      0.63    0.66   0.03       0.68
