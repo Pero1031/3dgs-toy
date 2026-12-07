@@ -1,0 +1,19 @@
+blob1__coat_r0.05__sweep60: mesh area 0.554 m2, pixel footprint 2.72 mm, 1197561 surface samples (16 per footprint), 163842 vertices (0.46 footprints per vertex)
+test view: surface samples per pixel, median 17
+spread of the reflected directions inside one pixel (rms angle, degrees; quartiles and 90th percentile):
+  all object pixels              0.61 / 0.86 / 1.15 / 1.49
+  pixels in the truth's local highlights  0.85 / 1.13 / 1.44 / 1.75
+test view (fixed camera, other times), display values:
+    tau  smooth      way  local highlights  reflection inside  change  peak p99.9   max E  train rms
+    0.5   0.003    point              0.70               0.52   0.064        0.88    18.5     0.0375
+    0.5   0.003  moments              0.74               0.53   0.061        0.91    28.3     0.0356
+    0.5   0.003     full              0.74               0.53   0.061        0.90    29.9     0.0356
+    0.5    0.03    point              0.66               0.51   0.063        0.79    16.6     0.0382
+    0.5    0.03  moments              0.68               0.51   0.062        0.79    20.7     0.0375
+    0.5    0.03     full              0.68               0.51   0.062        0.79    20.8     0.0375
+   0.05   0.003    point              0.73               0.63   0.032        0.89    19.4     0.0329
+   0.05   0.003  moments              0.77               0.64   0.030        0.92    29.4     0.0306
+   0.05   0.003     full              0.77               0.64   0.030        0.91    31.1     0.0306
+   0.05    0.03    point              0.70               0.62   0.032        0.80    17.6     0.0337
+   0.05    0.03  moments              0.72               0.62   0.031        0.80    21.6     0.0328
+   0.05    0.03     full              0.72               0.62   0.031        0.80    21.7     0.0328

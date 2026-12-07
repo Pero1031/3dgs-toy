@@ -861,6 +861,33 @@ frame, `nerfds_spectromotion_background.json`.)
 - VMAF (in the files) is 10–34 on the whole frame and is left out of the table: it seems to react to small shifts
   of the whole image, which was not checked.
 
+### One lookup per pixel, or the pixel's integral? ([`ndf_bound.py`](ndf_bound.py), 2026-12-07)
+
+A pixel integrates the light over its footprint; deferred shading blends the normals and looks the environment up
+once. Same bound as `envelope_bound.py` (true mesh, true rotation, a · D from the vertex fit), but per pixel, with 16
+surface samples per footprint and interpolated normals. The reflection of a pixel is formed in three ways, each used
+for fitting E and for rendering the test view: *point* (one lookup about the mean normal), *moments* (mean and 2 × 2
+covariance of the reflected directions, as LEAN mapping), *full* (all samples in the pixel). CPU, 7 min each.
+([`results/ndf_blob1.txt`](results/ndf_blob1.txt), [`results/ndf_bunny_tex.txt`](results/ndf_bunny_tex.txt).)
+
+| Test view | Blob1 | Bunny, textured |
+|---|---|---|
+| Spread of the reflected directions inside one pixel, median (in the truth's highlights) | 0.86° (1.13°) | 2.93° (3.60°) |
+| Sharp highlights at the truth's places: point | 0.66–0.73 | 0.49–0.51 |
+| moments | 0.68–0.77 | 0.50–0.54 |
+| full | 0.68–0.77 | 0.50–0.54 |
+
+(Ranges over τ = 0.5, 0.05 and two strengths of the smoothness term on E.)
+
+- Integrating over the pixel adds 0.01–0.04 on both shapes, although the bunny's pixels span 3° of reflected
+  directions. The point lookup is not what limits the highlights at 256 px.
+- Where it matters, the two moments are enough: they give the same as the full integral.
+- The bunny's bound is 0.50, not 0.39: with the surface sampled between the vertices and E solved per pixel. On the
+  blob the same change gives 0.62–0.65 → 0.66–0.73, so part of the bunny's gain is the formulation; the two were not
+  separated. The trained model (0.39) is below this bound.
+- What keeps the bunny at 0.5 (other-seed truth 0.88) is not shown. Not in this model: reflections of the object in
+  itself and occlusion of the environment in its concavities.
+
 ### Reproduction
 
 ```
