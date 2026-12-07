@@ -15,6 +15,7 @@ git, so nothing here survives the loss of the disk except what a patch or a docu
 | ffmpeg 7.1 with libvmaf | `C:\Users\kohinata\AppData\Local\Programs\Python\Python310\lib\site-packages\imageio_ffmpeg\binaries\ffmpeg-win-x86_64-v7.1.exe` | VMAF: `-lavfi "[d][r]libvmaf=model=version=vmaf_v0.6.1:log_fmt=json:log_path=x.json"`; an example of its use is `D:\project\raw\raw-video\compress_video.py`. Not on the path; the r3dg env has no ffmpeg |
 | ColorVideoVDP parameters and CSF table | `D:\assets\cvvdp` | Read by `experiments/gloss_motion/vdp_loss.py` (a rewrite of the still, achromatic pathway; the package needs Python 3.9) |
 | Stanford bunny (original scan) | `D:\assets\stanford_bunny` | The mesh used is `data/gloss_percept/mesh/bunny.ply` |
+| Boston Dynamics Spot, robot description (MJCF) | `D:\assets\mujoco_menagerie\boston_dynamics_spot` (43 MB) | From github.com/google-deepmind/mujoco_menagerie, folder `boston_dynamics_spot`, commit `fb36886b30` (in `COMMIT.txt`): `spot.xml`, `LICENSE`, `README.md` and the 18 visual meshes that `spot.xml` names. BSD 3-Clause, Clearpath Robotics; derived from the URDF of bdaiinstitute/spot_ros2. Read by `experiments/gloss_motion/make_spot.py`, which writes `data/gloss_percept/mesh/spot.ply` and `spot_model.npz` |
 
 ## Official code, built for this GPU (sm_52)
 

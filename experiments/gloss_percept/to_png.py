@@ -77,6 +77,9 @@ def main():
         if not any((src / "raw" / split).glob("*.pfm")):   # a split that was not rendered
             continue
         meta = json.loads((src / f"transforms_{meta_split}.json").read_text(encoding="utf-8"))
+        # the coloured robot of gloss_motion is rendered by Blender in linear sRGB and says so; the grey stimuli are
+        # the same in both spaces
+        M = np.eye(3) if meta.get("color_space") == "linear-srgb" else REC2020_TO_SRGB.double().numpy()
         (dst / split).mkdir(parents=True, exist_ok=True)
         frames = []
         for f in meta["frames"]:

@@ -9,7 +9,11 @@ JOBS.json (written by make_motion.py):
     {"env": hdr, "env_scale": 2.0, "env_turn_deg": 0, "mesh": ply, "material": {...as in make_stimuli.MATERIALS},
      "device": "OPTIX" | "CUDA" | "CPU", "size": 256, "fov": 30,
      "jobs": [{"c2w": 4x4 camera-to-world in the y-up world of GoLD_rayt (OpenGL convention), "rotate_deg": angle about
-               the vertical axis, "spp": 512, "seed": 1, "out": ".../name.pfm"}, ...]}
+               the vertical axis, "spp": 512, "seed": 1, "out": ".../name.pfm",
+               "pose_t": time (only with "articulated" in the top level: the model .npz of make_spot.py. The mesh is
+               then built from that model instead of "mesh", coloured by its parts, and posed by articulated.py)}, ...]}
+    With "articulated", "metal": {"parts": [name endings, e.g. "lleg"], "roughness": 0.3, "colour": [r, g, b]} turns
+    those parts of a layered material into bare metal (no coat); the other parts keep their colour under the coat.
 
 Each job writes <out> (linear radiance of the object, premultiplied by its coverage: the environment is not in the
 background) and <out without .pfm>_mask.pfm (the coverage, 3 channels), both as PFM.
@@ -31,12 +35,16 @@ How the GoLD_rayt scene is matched:
 
 import json
 import math
+import os
 import sys
 import time
 
 import bpy
 import numpy as np
 from mathutils import Matrix
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import articulated as ar  # noqa: E402
 
 CONV = Matrix(((1, 0, 0, 0), (0, 0, -1, 0), (0, 1, 0, 0), (0, 0, 0, 1)))   # GoLD_rayt world -> Blender world
 
@@ -121,8 +129,26 @@ def setup(cfg):
         sc.collection.objects.link(lamp)
 
     # mesh
-    bpy.ops.wm.ply_import(filepath=cfg["mesh"])
-    obj = bpy.context.selected_objects[0]
+    model = None
+    if cfg.get("articulated"):
+        model = dict(np.load(cfg["articulated"], allow_pickle=False))
+        p0 = ar.rest(model)[0]
+        me = bpy.data.meshes.new("robot")
+        me.from_pydata(p0.tolist(), [], model["faces"].tolist())      # in GoLD_rayt's frame, like an imported file
+        me.update()
+        obj = bpy.data.objects.new("robot", me)
+        sc.collection.objects.link(obj)
+        rgba = np.concatenate([model["colour"], np.ones((len(p0), 1), np.float32)], 1).astype(np.float32)
+        metal = np.zeros(len(p0), np.float32)
+        if cfg.get("metal"):
+            ends = tuple(cfg["metal"]["parts"])
+            metal = np.array([str(n).endswith(ends) for n in model["names"]], np.float32)[model["part"]]
+            rgba[metal > 0, :3] = cfg["metal"].get("colour", [0.91, 0.92, 0.92])
+        me.color_attributes.new("base", "FLOAT_COLOR", "POINT").data.foreach_set("color", rgba.ravel())
+        me.attributes.new("metal", "FLOAT", "POINT").data.foreach_set("value", metal)
+    else:
+        bpy.ops.wm.ply_import(filepath=cfg["mesh"])
+        obj = bpy.context.selected_objects[0]
     obj.data.transform(CONV)
     obj.data.shade_smooth()
     obj.rotation_mode = "XYZ"
@@ -188,6 +214,21 @@ def setup(cfg):
         mt.links.new(nz.outputs["Fac"], mr.inputs["Value"])
         mt.links.new(mr.outputs["Result"], mul.inputs[0])
         mt.links.new(mul.outputs["Value"], b.inputs[key])
+    if model is not None:                               # the parts' own colours as the base colour
+        assert not m.get("texture") and m["type"] != "sss"
+        at = mt.nodes.new("ShaderNodeAttribute")
+        at.attribute_name = "base"
+        mt.links.new(at.outputs["Color"], b.inputs["Base Color" if m["type"] == "layered" else "Color"])
+        if cfg.get("metal") and m["type"] == "layered":
+            mk = mt.nodes.new("ShaderNodeAttribute")
+            mk.attribute_name = "metal"
+            inv = mt.nodes.new("ShaderNodeMath")
+            inv.operation = "SUBTRACT"
+            inv.inputs[0].default_value = 1.0
+            mt.links.new(mk.outputs["Fac"], inv.inputs[1])
+            mt.links.new(mk.outputs["Fac"], b.inputs["Metallic"])
+            mt.links.new(inv.outputs["Value"], b.inputs["Coat Weight"])
+            b.inputs["Roughness"].default_value = cfg["metal"]["roughness"]
     mt.links.new(b.outputs[0], mout.inputs["Surface"])
     obj.data.materials.clear()
     obj.data.materials.append(mat)
@@ -200,18 +241,24 @@ def setup(cfg):
     cam = bpy.data.objects.new("cam", cam_data)
     sc.collection.objects.link(cam)
     sc.camera = cam
-    return sc, obj, cam
+    return sc, obj, cam, model
 
 
 def main():
     cfg = json.loads(open(sys.argv[sys.argv.index("--") + 1], encoding="utf-8").read())
-    sc, obj, cam = setup(cfg)
+    sc, obj, cam, model = setup(cfg)
+    to_blender = lambda x: np.stack([x[:, 0], -x[:, 2], x[:, 1]], 1).astype(np.float32)      # noqa: E731
     tmp = cfg.get("tmp_exr", cfg["jobs"][0]["out"].replace(".pfm", "_tmp.exr"))
     t_all = time.time()
     for i, job in enumerate(cfg["jobs"]):
         t0 = time.time()
         cam.matrix_world = CONV @ Matrix(job["c2w"])
         obj.rotation_euler = (0.0, 0.0, math.radians(job["rotate_deg"]))
+        if model is not None:
+            q, n, _ = ar.deform(model, job["pose_t"])
+            obj.data.vertices.foreach_set("co", to_blender(q).ravel())
+            obj.data.normals_split_custom_set_from_vertices(to_blender(n).tolist())
+            obj.data.update()
         sc.cycles.samples = job["spp"]
         sc.cycles.seed = job["seed"]
         sc.render.filepath = tmp

@@ -24,6 +24,9 @@ camera distance and field of view of experiments/gloss_percept/make_stimuli.py.
     motion     a rotation about the vertical axis (y) through the object's centre, angle(t) for t in [0, 1]:
                  sweep   -A/2 + A t         (constant angular speed; default A = 60 degrees)
                  swing   (A/2) sin(2 pi t)  (back and forth)
+               or, for the shape "spot" (a public robot model, make_spot.py; Blender only):
+                 walk    one cycle of a walk on the spot, given as joint angles (articulated.py); the parts keep the
+                         model's own colours
     train      D-NeRF layout: one view per time (N_TRAIN times, evenly spaced), the camera at a random position in the
                elevation band of the static training rings (15-55 degrees), 512 spp
     test       a fixed camera (the observer's view: elevation 25, azimuth 20 degrees) at the N_TEST intermediate times
@@ -65,7 +68,7 @@ from gs.dataset import read_pfm  # noqa: E402
 
 DATA = ROOT / "data" / "gloss_motion"       # --data NAME: data/NAME instead
 AXIS = [0.0, 1.0, 0.0]
-SHAPES = list(ms.SHAPES) + ["bunny"]   # bunny.ply: make_bunny.py
+SHAPES = list(ms.SHAPES) + ["bunny", "spot"]   # bunny.ply: make_bunny.py; spot.ply and spot_model.npz: make_spot.py
 N_TRAIN = 150
 N_TEST = 30
 ELEV_BAND = (15.0, 55.0)
@@ -78,6 +81,8 @@ def angle(t, motion, amp):
         return -amp / 2 + amp * t
     if motion == "swing":
         return amp / 2 * math.sin(2 * math.pi * t)
+    if motion == "walk":                      # no turn of the whole object
+        return 0.0
     raise ValueError(motion)
 
 
@@ -161,10 +166,16 @@ for _d in SSS_MFP_MM:
 LIGHTS = {"env": {},
           "back": {"env_scale": 0.3, "filter_glossy": 1.0,
                    "sun": {"elev_deg": 30.0, "azim_deg": 140.0, "strength": 6.0, "angle_deg": 5.0}}}
+SPOT_MODEL = ms.DATA / "mesh" / "spot_model.npz"
+# --env NAME: another environment than the grey church of gloss_percept, in colour. "studio" is the studio light that
+# comes with Blender (CC0, Greg Zaal / Poly Haven; its license.txt names studio_small_01 as the probable original):
+# large bright panels, which flat and cylindrical parts reflect as broad streaks. The scale puts the robot's median
+# luminance near that of the earlier stimuli (0.13), so that to_png.py's exposure fits.
+ENVS = {"studio": {"file": "D:/Blender/4.5/datafiles/studiolights/world/studio.exr", "scale": 0.25}}
 TEXTURE = {"type": "noise", "scale": 15.0, "detail": 2.0, "roughness": 0.5, "fac_range": [0.3, 0.7], "contrast": 0.8}
 
 
-def blender_cfg(shape, mat, device, size, jobs, base=None, texture=None, env_turn=0.0, light="env"):
+def blender_cfg(shape, mat, device, size, jobs, base=None, texture=None, env_turn=0.0, light="env", articulated=None):
     """base: the Principled base colour of a layered material (default: the albedo of make_stimuli.MATERIALS);
     texture: a pattern on the base (TEXTURE)"""
     m = dict(MATERIALS[mat])
@@ -174,7 +185,8 @@ def blender_cfg(shape, mat, device, size, jobs, base=None, texture=None, env_tur
         m["texture"] = texture
     return {"env": str(ms.ENV_GRAY.resolve()), "env_scale": ms.ENV_SCALE, "env_turn_deg": env_turn,
             "mesh": str((ms.DATA / "mesh" / f"{shape}.ply").resolve()), "material": m,
-            "device": device, "size": size, "fov": ms.FOV, "jobs": jobs, **LIGHTS[light]}
+            "device": device, "size": size, "fov": ms.FOV, "jobs": jobs, **LIGHTS[light],
+            **({"articulated": str(Path(articulated).resolve())} if articulated else {})}
 
 
 def run_blender(cfg, cfg_path, every=0, log=None):
@@ -365,7 +377,18 @@ def cmd_views(a):
     blender = a.renderer == "blender"
     texture = {**TEXTURE, "contrast": a.texture_contrast} if a.texture == "noise" else None
     assert blender or not texture, "the pattern is drawn by Blender only"
-    name = (f"{a.shape}__{a.material}__{a.motion}{a.amplitude:g}" + ("__tex" if texture else "")
+    walking = a.motion == "walk"
+    assert walking == (a.shape == "spot"), "the robot walks, and only the robot"
+    assert not walking or (blender and not texture), "the robot is posed by Blender and keeps its parts' colours"
+    model = None
+    if walking:
+        sys.path.insert(0, str(HERE))
+        import articulated as ar
+        model = dict(np.load(SPOT_MODEL, allow_pickle=False))
+    assert not a.metal or walking, "metal parts are for the robot"
+    metal = {"parts": a.metal, "roughness": a.metal_roughness} if a.metal else None
+    name = (f"{a.shape}__{a.material}__{a.motion}" + ("" if walking else f"{a.amplitude:g}") + ("__tex" if texture else "")
+            + (f"__metal{a.metal_roughness:g}" if metal else "") + (f"__{a.env}" if a.env else "")
             + (f"__env{a.env_turn:g}" if a.env_turn else "") + ("" if a.light == "env" else f"__{a.light}")
             + ("" if blender else "__gold"))
     root = DATA / name
@@ -375,8 +398,13 @@ def cmd_views(a):
         {"shape": a.shape, "material": a.material, "motion": a.motion, "amplitude_deg": a.amplitude,
          "axis": AXIS, "centre": ms.TARGET, "angle": "sweep: -A/2 + A t; swing: A/2 sin(2 pi t); positive = right-handed "
                                                        "about the axis (azimuth of object points increases)",
+         "walk": {"map": "articulated.py: deform(model, time), model data/gloss_percept/mesh/spot_model.npz",
+                  "source": str(model["source"]), "scale": float(model["scale"]), "parts": [str(n) for n in model["names"]],
+                  "hip_swing_rad": ar.HIP_SWING, "knee_swing_rad": ar.KNEE_SWING, "body_pitch_rad": ar.BODY_PITCH,
+                  "body_bob_m_unscaled": ar.BODY_BOB, "leg_phase": ar.LEG_PHASE} if walking else None,
+         "environment": ENVS[a.env] if a.env else {"file": str(ms.ENV_GRAY), "scale": ms.ENV_SCALE}, "metal": metal,
          "test_view_elev_azim": TEST_VIEW, "renderer": a.renderer,
-         "blender_base_albedo": BLENDER_BASE if blender and MATERIALS[a.material]["type"] == "layered" else None,
+         "blender_base_albedo": BLENDER_BASE if blender and MATERIALS[a.material]["type"] == "layered" and not walking else None,
          "texture": texture, "env_turn_deg": a.env_turn, "light": LIGHTS[a.light], "material_def": MATERIALS[a.material]},
         indent=1), encoding="utf-8")
     jobs, bjobs, frames = [], [], {"train": [], "test": []}
@@ -388,13 +416,17 @@ def cmd_views(a):
         if not blender:
             sc.write_text(json.dumps(scene(a.shape, a.material, frm, deg, a.size, spp, k + 1, raw), indent=1), encoding="utf-8")
         jobs.append((sc, Path(raw), root / split / f"{vname}.pfm"))
-        bjobs.append({"c2w": ms.c2w(frm), "rotate_deg": deg, "spp": spp, "seed": k + 1, "out": raw})
+        bjobs.append({"c2w": ms.c2w(frm), "rotate_deg": deg, "spp": spp, "seed": k + 1, "out": raw,
+                      **({"pose_t": t} if walking else {})})
         if split in frames:
             frames[split].append({"file_path": f"{split}/{vname}.pfm", "time": t, "rotation_deg": deg,
+                                  **({"joint_rad": ar.gait(model, t)[0].tolist()} if walking else {}),
                                   "transform_matrix": ms.c2w(frm)})
     for split, fr in frames.items():
         (root / f"transforms_{split}.json").write_text(json.dumps(
-            {"camera_angle_x": math.radians(ms.FOV), "color_space": "linear-rec2020", "frames": fr}, indent=1),
+            {"camera_angle_x": math.radians(ms.FOV),
+             # Blender renders in linear sRGB; for the grey stimuli the two are the same, for the coloured robot not
+             "color_space": "linear-srgb" if walking else "linear-rec2020", "frames": fr}, indent=1),
             encoding="utf-8")
     todo = [i for i, j in enumerate(jobs) if not j[1].exists() and j[1].parent.name in a.splits]
     if a.limit:
@@ -403,10 +435,14 @@ def cmd_views(a):
     t0 = time.time()
     with open(root / "render.log", "a", encoding="utf-8") as log:
         if blender and todo:
-            base = BLENDER_BASE if MATERIALS[a.material]["type"] == "layered" else None
-            run_blender(blender_cfg(a.shape, a.material, a.device, a.size, [bjobs[i] for i in todo], base, texture,
-                                    a.env_turn, a.light),
-                        root / "scenes" / "blender_jobs.json", every=10, log=log)
+            base = BLENDER_BASE if MATERIALS[a.material]["type"] == "layered" and not walking else None
+            cfg = blender_cfg(a.shape, a.material, a.device, a.size, [bjobs[i] for i in todo], base, texture,
+                              a.env_turn, a.light, SPOT_MODEL if walking else None)
+            if a.env:
+                cfg["env"], cfg["env_scale"] = ENVS[a.env]["file"], ENVS[a.env]["scale"]
+            if metal:
+                cfg["metal"] = metal
+            run_blender(cfg, root / "scenes" / "blender_jobs.json", every=10, log=log)
         for i, (sc, raw, _) in enumerate([] if blender else [jobs[i] for i in todo]):
             dt = run(sc, raw)
             msg = f"{i + 1}/{len(todo)} {sc.name} {dt:.1f}s"
@@ -464,7 +500,7 @@ def main():
     v = sub.add_parser("views")
     v.add_argument("shape", choices=SHAPES)
     v.add_argument("material", choices=list(MATERIALS))
-    v.add_argument("--motion", default="sweep", choices=("sweep", "swing"))
+    v.add_argument("--motion", default="sweep", choices=("sweep", "swing", "walk"))
     v.add_argument("--amplitude", type=float, default=60.0, help="degrees (sweep: total turn; swing: peak to peak)")
     v.add_argument("--size", type=int, default=256)
     v.add_argument("--limit", type=int, default=0, help="render at most this many views (0: all), e.g. to time a few")
@@ -478,6 +514,9 @@ def main():
     v.add_argument("--env-turn", type=float, default=0.0,
                    help="turn the environment about the vertical axis (degrees; Blender only), e.g. to light from behind")
     v.add_argument("--texture-contrast", type=float, default=TEXTURE["contrast"])
+    v.add_argument("--env", default=None, choices=list(ENVS), help="another environment (ENVS), Blender only")
+    v.add_argument("--metal", nargs="*", default=[], help="the robot's parts whose names end like this become bare metal, e.g. lleg")
+    v.add_argument("--metal-roughness", type=float, default=0.3)
     k = sub.add_parser("bcheck")
     k.add_argument("--device", default="CUDA", choices=("CPU", "CUDA", "OPTIX"))
     ap.add_argument("--data", default="gloss_motion", help="data/<this> (before the subcommand)")
