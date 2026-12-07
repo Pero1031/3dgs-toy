@@ -1,0 +1,11 @@
+bunny__coat_r0.05__sweep60__tex: 30 test views; the truth has 176.1 maxima with persistence > 0.08 per view, total persistence 52.54
+                                count  total  distance
+truth                            1.00   1.00      0.00
+truth, other noise seed          1.00   1.00      0.18
+painted (moving part x 0)        0.16   0.16      0.86
+moving part x 0.5                0.63   0.51      0.58
+peaks x 0.6                      0.69   0.59      0.54
+blur 0.5 px                      0.68   0.58      0.50
+blur 1 px                        0.16   0.16      0.86
+4DGS-DR as it was (30k)          0.31   0.30      0.73
+pinned motion (67k)              0.41   0.38      0.66
